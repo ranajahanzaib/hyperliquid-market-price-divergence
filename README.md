@@ -1,55 +1,168 @@
-# Project Title
+# Basis Observatory
 
-[![GitHub license](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](./CONTRIBUTING.md)
+**Understand the divergence between spot and perpetual markets.** Basis Observatory is a historical market microstructure research platform for comparing Hyperliquid spot markets with economically compatible perpetual contracts.
 
-One-line description of what this project does and who it's for.
+It is designed for historical analysis. It is not an exchange, trading bot, portfolio tracker, or live alert service.
 
-## Features
+![Basis Observatory market overview dashboard](docs/screenshots/overview.png)
 
-- Feature one
-- Feature two
-- Feature three
+## Included capabilities
 
-## Getting Started
+The current implementation includes:
 
-### Prerequisites
+- Rust ingestion CLI using Polars to read the published one-minute Parquet candles.
+- A seven-day, pinned-revision starter window with atomic downloads and a SHA-256 provenance manifest.
+- A versioned candidate mapping registry derived from official Hyperliquid `spotMeta` and `meta` snapshots.
+- HYPE `@107` and canonical PURR/USDC are accepted for the starter; other numeric spot IDs remain unresolved until dated metadata confirms their historical identity.
+- Synchronized completed one-minute close basis calculations, with no missing-interval fill or look-ahead.
+- Crossed-fill volume aggregates, descriptive basis statistics, and configurable absolute-basis event episodes.
+- A Go REST API and a responsive dark-first Next.js dashboard with price, basis, volume, and distribution charts, methodology notes, market search, and explicit data-availability states.
 
-List anything the user needs to have installed before they can use this project.
+Cross-venue comparisons, prior-only statistical event detectors, alert replay, persistent watchlists, and several research pages are outside the current release. The interface reports unavailable data rather than presenting fabricated results.
 
-### Installation
+## Dashboard views
 
-```bash
-# Clone the repository
-git clone https://github.com/username/repo-name.git
-cd repo-name
+| View                    | Description                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Basis Terminal**      | Synchronized spot and perpetual close prices with signed basis in `bps`, `%`, or absolute units.                |
+| **Market Explorer**     | Candidate spot/perpetual mappings, search filtering, and `accepted` vs. `unresolved` verification status.       |
+| **Divergence Events**   | Threshold-based absolute-basis episodes with duration, right-censoring status, and UTC event inspection charts. |
+| **Volume Intelligence** | Crossed-fill execution counts, base quantities, USDC quote notionals, and eligible same-minute VWAP basis.      |
+| **Statistical Lab**     | Population moments, empirical quantiles, zero crossings, and a 32-bin basis distribution histogram.             |
 
-# Install dependencies
-# add your install command here
+<details>
+<summary>View additional dashboard screenshots</summary>
+
+### Basis Terminal
+
+![Basis Terminal](docs/screenshots/basis-terminal.png)
+
+### Market Explorer
+
+![Market Explorer](docs/screenshots/market-explorer.png)
+
+### Divergence Events
+
+![Divergence Events](docs/screenshots/divergence-events.png)
+
+### Volume Intelligence
+
+![Volume Intelligence](docs/screenshots/volume-intelligence.png)
+
+### Statistical Lab
+
+![Statistical Lab](docs/screenshots/statistical-lab.png)
+
+</details>
+
+## Architecture
+
+```text
+Hydromancer Reservoir Parquet (pinned revision)
+          │
+          ▼
+Rust + Polars ingestion ──► raw daily Parquet + provenance manifest
+          │
+          ▼
+matched completed-candle basis JSON (local, gitignored)
+          │
+          ├──► Go REST API :8080
+          └──► Next.js dashboard :3000 (ECharts)
 ```
 
-### Usage
+## Requirements
 
-```bash
-# Add your run command here
+- Rust and Cargo
+- Go
+- Node.js and pnpm
+
+## Setup
+
+```sh
+make setup
 ```
 
-## Contributing
+The starter profile uses seven complete UTC days, November 18–24, 2025. Run an estimate first:
 
-We'd love to accept your patches and contributions to this project. There are just a few guidelines you need to follow.
+```sh
+make estimate
+```
 
-### [Code of Conduct](./CODE_OF_CONDUCT.md)
+The seven candle partitions are approximately 33 MB compressed. The seven spot and seven native-perpetual fill partitions are approximately 3.26 GB compressed in total. The full starter downloads and checksum-validates these complete-day partitions, then filters them locally to the accepted markets. Run `make ingest-candles` for the small candle-only option.
 
-This project follows the [Contributor Covenant](https://www.contributor-covenant.org/) as its Code of Conduct, and we expect all project participants to adhere to it. Kindly read the [full guide](./CODE_OF_CONDUCT.md) to understand what actions will not be tolerated.
+```sh
+make ingest-starter
+```
 
-### [Contributing Guide](./CONTRIBUTING.md)
+The CLI downloads from immutable revision `6b40203b4363771c26d4b1ecfda7dca92263e3d4`, validates source schemas, checks file sizes and SHA-256 hashes, and writes local outputs to `data/processed/basis.json` and `data/processed/fills.json`. Fill analytics count only `crossed=true`, exclude exceptional liquidation/ADL/vault directions, express size in base-token units and notional in USDC, and calculate same-minute VWAP basis only with at least three ordinary fills on each side. Raw data and generated outputs are excluded from Git.
 
-Read our [contributing guide](./CONTRIBUTING.md) to learn about our development process, how to propose bug fixes and improvements, and how to build and test your changes to the project.
+## Run locally
 
-### Issues
+In two terminals:
 
-Feel free to submit issues and enhancement requests. Use the template provided when creating an issue to ensure your request is clear and actionable.
+```sh
+make api
+```
 
-See the open issues for a complete list of proposed features (and known issues).
+```sh
+make web
+```
+
+Open <http://localhost:3000>. The API listens on <http://localhost:8080>. If the starter dataset has not been processed, the app shows an explicit empty state. To customize settings (such as alternate ports), copy `.env.example` to `.env` and export its values in each terminal before starting a service:
+
+```sh
+set -a
+. ./.env
+set +a
+```
+
+## API
+
+- `GET /healthz` — process health.
+- `GET /readyz` — dataset readiness.
+- `GET /api/v1/overview` — aggregate and observations.
+- `GET /api/v1/markets` — mapping candidates with observed values where available.
+- `GET /api/v1/coverage` — coverage and methodology metadata.
+- `GET /api/v1/pairs/{id}/basis?limit=1000` — bounded basis series (limit 1–5000).
+- `GET /api/v1/pairs/{id}/statistics` — descriptive basis statistics and empirical quantiles.
+- `GET /api/v1/pairs/{id}/volume?limit=5000` — crossed-fill quantities, USDC notionals, execution counts, and eligible VWAP basis.
+- `GET /api/v1/events?threshold_bps=50&min_duration_minutes=10` — absolute-basis episodes with duration and right-censoring status; optional `pair_id` filter.
+- `GET /api/v1/sources` — source attribution and revision.
+- `GET /api/v1/exports/markets` — CSV export of candidate mappings.
+
+## Methodology
+
+See the detailed notes on [ingestion](docs/ingestion.md), [instrument mapping](docs/instrument-mapping.md), [temporal alignment](docs/temporal-alignment.md), [basis calculations](docs/basis-calculations.md), and [data quality](docs/data-quality.md).
+
+For spot close `S` and perpetual close `P` from the same completed one-minute UTC interval:
+
+- Absolute basis: `P - S`
+- Percentage basis: `(P / S - 1) × 100`
+- Basis points: `(P / S - 1) × 10,000`
+
+Positive values indicate a perpetual premium; negative values indicate a discount. Candle timestamps in source data identify the interval start; the implementation reports the close at interval end. Only intervals with a valid spot and perpetual close are compared. Missing rows remain missing.
+
+The current registry snapshot was retrieved from official Hyperliquid metadata on December 4, 2026. Matching requires a shared base token ID, an exact USDC quote token, and a native perpetual symbol with the same identity. It is a current metadata candidate registry and does not establish historical listing dates or historical mapping validity. Instrument eligibility needs time-aware evidence before broader historical conclusions.
+
+Historical executed prices are not necessarily simultaneously executable. A candle can aggregate trades from different moments in the same minute. Low-liquidity spot markets can make basis look stale. The observed basis is not arbitrage profit: fees, slippage, funding, execution risk, and transfer constraints are not included. The dataset is a dated historical snapshot; marks and oracle prices are not substituted for executed market prices.
+
+## Source and attribution
+
+Market data: [Hydromancer Hyperliquid Reservoir](https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Dataset revision and per-file checksums are recorded in local ingestion metadata. Official instrument metadata is sourced from Hyperliquid's public [Info endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and [asset ID documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids).
+
+## Data Attribution
+
+The Reservoir dataset has its own CC BY 4.0 license and attribution requirements; those terms apply to the data, not to this repository's source code.
+
+## Development checks
+
+```sh
+make test
+make build
+make validate
+```
+
+These commands cover Rust basis semantics and timestamp handling, Go compilation and unit tests, frontend type checking, production builds, and configuration validation. Ingestion and query benchmarks have not been published, so no performance guarantees are stated.
 
 ## License & Custom Work
 

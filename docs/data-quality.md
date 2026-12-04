@@ -1,0 +1,5 @@
+# Data quality and provenance
+
+Starter ingestion pins source revision `6b40203b4363771c26d4b1ecfda7dca92263e3d4`, discovers and downloads the seven configured candle and fourteen spot/native-perpetual fill partitions, records each URL, UTC partition date, download time, compressed byte count, expected and computed SHA-256 checksums, and validates required source columns. Generated files remain local and are excluded from Git.
+
+Only `spot` and `perp` asset classes are eligible. HIP-4 `outcome` rows are excluded. Non-positive or non-finite closes, sizes, and notionals are not aggregated. Fill counting uses `crossed=true`; exceptional liquidation, auto-deleveraging, and net-child-vault directions are separately counted and excluded. The fill quality report records raw rows, selected crossed rows, invalid rows, matched fill minutes, and candle-volume reconciliation coverage/error. Candle rows stay sparse: missing intervals are not synthesized. Mapping validity across historical listing changes remains unverified, so only the explicitly documented HYPE and canonical PURR/USDC candidates are accepted for the starter.

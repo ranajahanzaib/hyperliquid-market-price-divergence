@@ -1,46 +1,40 @@
-## Contributing
+# Contributing
 
-We welcome contributions of all kinds to improve this project! Here's how you can get involved:
+Contributions to Basis Observatory are welcome. Changes to market matching,
+time alignment, volume calculations, or event detection should include the
+methodology and validation evidence needed to review their effect on results.
 
-1. **Fork the Repository**: Start by forking the repository to your GitHub account.
+## Development setup
 
-2. **Clone Your Fork**: Clone the forked repository to your local machine:
+Install Rust and Cargo, Go, Node.js, and pnpm. Then install the project
+dependencies:
 
-   ```bash
-   git clone <repo_url>
-   cd repo_dir
-   ```
+```sh
+make setup
+```
 
-3. **Create a Branch**: Create a new branch for your feature or bug fix:
+The starter can download about 3.3 GB of compressed candle and fill partitions.
+Review the estimate before running `make ingest-starter`. For candle-only work,
+`make ingest-candles` downloads the smaller candle subset. Generated data stays
+local and is excluded from Git.
 
-   ```bash
-   git checkout -b feature-name
-   ```
+## Checks
 
-4. **Make Changes**: Make your changes to the codebase. Be sure to follow existing code style and conventions.
+Run the relevant checks before opening a pull request:
 
-5. **Commit Changes**: Commit your changes with a clear and descriptive message:
+```sh
+make test
+make build
+make validate
+```
 
-   ```bash
-   git commit -m "Add detailed description of the changes"
-   ```
+Include tests for analytical changes and explain any limitations that affect
+the conclusions. Do not commit credentials, raw market data, or generated
+warehouse files.
 
-6. **Push Changes**: Push your changes to your fork:
+## Pull requests
 
-   ```bash
-   git push origin feature-name
-   ```
-
-7. **Submit a Pull Request**: Open a pull request from your branch to the main repository's branch. Include a detailed description of your changes and the problem they solve.
-
-8. **Review and Feedback**: Participate in the review process. Make any requested changes, and your contribution will be merged!
-
-### Guidelines
-
-- Ensure your code follows the existing style and conventions.
-- Include tests for any new functionality or bug fixes.
-- Write clear, concise commit messages and pull request descriptions.
-
-### Issues
-
-Feel free to report bugs or suggest enhancements by creating an issue. Be sure to include detailed information about the problem and, if possible, steps to reproduce it.
+Use the pull request template to summarize the change, its motivation, and the
+checks performed. Update the documentation when behavior, calculations, data
+requirements, or configuration changes. Open issues and feature requests with
+the repository's templates.
