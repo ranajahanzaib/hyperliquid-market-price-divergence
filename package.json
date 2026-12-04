@@ -1,0 +1,10 @@
+{
+  "name": "basis-observatory",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --filter @basis-observatory/web dev",
+    "build": "pnpm --filter @basis-observatory/web build",
+    "lint": "pnpm --filter @basis-observatory/web lint",
+    "typecheck": "pnpm --filter @basis-observatory/web typecheck"
+  }
+}
