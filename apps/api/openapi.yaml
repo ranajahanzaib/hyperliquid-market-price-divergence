@@ -1,0 +1,116 @@
+openapi: 3.1.0
+info:
+  title: Basis Observatory API
+  version: 0.1.0
+  description: Historical Hyperliquid spot/perpetual basis research API. Missing data is represented as unavailable, not as zero.
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      summary: Process health
+      responses:
+        "200": { description: API process is healthy }
+  /readyz:
+    get:
+      summary: Analytical dataset readiness
+      responses:
+        "200": { description: A processed dataset is available }
+        "503": { description: No processed dataset is available }
+  /api/v1/overview:
+    get:
+      summary: Overview observations and computed summary
+      responses:
+        "200": { description: Overview, including explicit availability state }
+  /api/v1/markets:
+    get:
+      summary: Candidate mappings with observed values where available
+      responses:
+        "200": { description: Market comparison rows }
+  /api/v1/instrument-mappings:
+    get:
+      summary: Versioned instrument mapping candidates
+      responses:
+        "200": { description: Mapping evidence and historical limitations }
+  /api/v1/pairs/{id}/basis:
+    get:
+      summary: Bounded basis series
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 1000 }
+      responses:
+        "200": { description: Historical basis observations }
+        "400": { description: Invalid point limit }
+  /api/v1/pairs/{id}/volume:
+    get:
+      summary: Crossed-fill volume and VWAP aggregates
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 5000 }
+      responses:
+        "200":
+          {
+            description: Fill volume,
+            execution counts,
+            and explicit dataset availability,
+          }
+        "400": { description: Invalid point limit }
+  /api/v1/pairs/{id}/statistics:
+    get:
+      summary: Descriptive basis statistics for one mapped pair
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          {
+            description: Observed-basis statistics or explicit unavailable state,
+          }
+  /api/v1/coverage:
+    get:
+      summary: Starter coverage metadata
+      responses:
+        "200": { description: Source revision, range, and alignment }
+  /api/v1/events:
+    get:
+      summary: Historical absolute-basis threshold episodes
+      parameters:
+        - in: query
+          name: threshold_bps
+          schema:
+            { type: number, exclusiveMinimum: 0, maximum: 10000, default: 50 }
+        - in: query
+          name: min_duration_minutes
+          schema: { type: integer, minimum: 1, maximum: 10080, default: 10 }
+        - in: query
+          name: pair_id
+          schema: { type: string }
+      responses:
+        "200":
+          {
+            description: Detected historical episodes,
+            thresholds,
+            methodology,
+            and censoring status,
+          }
+        "400": { description: Invalid event query parameters }
+  /api/v1/exports/markets:
+    get:
+      summary: Export mapping candidates as CSV
+      responses:
+        "200":
+          description: CSV mapping export
+          content:
+            text/csv: {}

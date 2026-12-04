@@ -1,0 +1,371 @@
+package main
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type Observation struct {
+	Minute     string  `json:"minute"`
+	PairID     string  `json:"pair_id"`
+	Asset      string  `json:"asset"`
+	Venue      string  `json:"venue"`
+	SpotCoin   string  `json:"spot_coin"`
+	PerpCoin   string  `json:"perp_coin"`
+	Spot       float64 `json:"spot"`
+	Perp       float64 `json:"perp"`
+	Basis      float64 `json:"basis"`
+	BasisBps   float64 `json:"basis_bps"`
+	SpotVolume float64 `json:"spot_volume"`
+	PerpVolume float64 `json:"perp_volume"`
+}
+type Dataset struct {
+	Revision     string           `json:"revision"`
+	AsOf         string           `json:"as_of"`
+	Observations []Observation    `json:"observations"`
+	Pairs        []map[string]any `json:"pairs"`
+}
+type VolumeObservation struct {
+	Minute                string   `json:"minute"`
+	PairID                string   `json:"pair_id"`
+	Asset                 string   `json:"asset"`
+	SpotExecutionCount    uint64   `json:"spot_execution_count"`
+	SpotBaseQuantity      float64  `json:"spot_base_quantity"`
+	SpotQuoteNotionalUSDC float64  `json:"spot_quote_notional_usdc"`
+	SpotVWAP              *float64 `json:"spot_vwap"`
+	SpotLargestExecution  float64  `json:"spot_largest_execution"`
+	SpotMeanExecutionSize *float64 `json:"spot_mean_execution_size"`
+	SpotP50ExecutionSize  *float64 `json:"spot_p50_execution_size"`
+	SpotP90ExecutionSize  *float64 `json:"spot_p90_execution_size"`
+	SpotP99ExecutionSize  *float64 `json:"spot_p99_execution_size"`
+	PerpExecutionCount    uint64   `json:"perp_execution_count"`
+	PerpBaseQuantity      float64  `json:"perp_base_quantity"`
+	PerpQuoteNotionalUSDC float64  `json:"perp_quote_notional_usdc"`
+	PerpVWAP              *float64 `json:"perp_vwap"`
+	PerpLargestExecution  float64  `json:"perp_largest_execution"`
+	PerpMeanExecutionSize *float64 `json:"perp_mean_execution_size"`
+	PerpP50ExecutionSize  *float64 `json:"perp_p50_execution_size"`
+	PerpP90ExecutionSize  *float64 `json:"perp_p90_execution_size"`
+	PerpP99ExecutionSize  *float64 `json:"perp_p99_execution_size"`
+	VolumeRatio           *float64 `json:"volume_ratio_perp_to_spot"`
+	VolumeShare           *float64 `json:"volume_share_perp"`
+	VWAPBasisBps          *float64 `json:"vwap_basis_bps"`
+}
+type FillDataset struct {
+	Revision     string              `json:"revision"`
+	Method       string              `json:"method"`
+	Observations []VolumeObservation `json:"observations"`
+}
+
+func load() Dataset {
+	b, err := os.ReadFile(env("BASIS_DATA_FILE", "../../data/processed/basis.json"))
+	if err != nil {
+		return Dataset{}
+	}
+	var d Dataset
+	if json.Unmarshal(b, &d) != nil {
+		return Dataset{}
+	}
+	return d
+}
+func loadRegistry() []map[string]any {
+	b, err := os.ReadFile(env("PAIR_REGISTRY_FILE", "../../config/pairs.json"))
+	if err != nil {
+		return []map[string]any{}
+	}
+	var registry struct {
+		Pairs []map[string]any `json:"pairs"`
+	}
+	if json.Unmarshal(b, &registry) != nil {
+		return []map[string]any{}
+	}
+	return registry.Pairs
+}
+func loadFills() (FillDataset, bool) {
+	b, err := os.ReadFile(env("BASIS_FILL_DATA_FILE", "../../data/processed/fills.json"))
+	if err != nil {
+		return FillDataset{}, false
+	}
+	var d FillDataset
+	if json.Unmarshal(b, &d) != nil {
+		return FillDataset{}, false
+	}
+	return d, true
+}
+func jsonHandler(w http.ResponseWriter, r *http.Request, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(value)
+}
+func main() {
+	mux := chi.NewRouter()
+	mux.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { jsonHandler(w, r, map[string]string{"status": "ok"}) })
+	mux.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		d := load()
+		if len(d.Observations) == 0 {
+			http.Error(w, "analytical dataset unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		jsonHandler(w, r, map[string]any{"status": "ready", "observations": len(d.Observations)})
+	})
+	mux.Get("/api/v1/overview", func(w http.ResponseWriter, r *http.Request) {
+		d := load()
+		if len(d.Observations) == 0 {
+			jsonHandler(w, r, map[string]any{"available": false, "reason": "No processed starter dataset found. Run `make ingest-starter`.", "pairs": 0, "observations": 0})
+			return
+		}
+		var abs []float64
+		var signed float64
+		for _, o := range d.Observations {
+			v := o.BasisBps
+			if v < 0 {
+				v = -v
+			}
+			abs = append(abs, v)
+			signed += o.BasisBps
+		}
+		jsonHandler(w, r, map[string]any{"available": true, "revision": d.Revision, "as_of": d.AsOf, "pairs": len(d.Pairs), "observations": len(d.Observations), "mean_signed_bps": signed / float64(len(d.Observations)), "mean_absolute_bps": mean(abs), "series": d.Observations})
+	})
+	mux.Get("/api/v1/markets", func(w http.ResponseWriter, r *http.Request) {
+		d := load()
+		jsonHandler(w, r, map[string]any{"items": summarizePairs(loadRegistry(), d.Observations), "total": len(loadRegistry())})
+	})
+	mux.Get("/api/v1/instruments", func(w http.ResponseWriter, r *http.Request) {
+		jsonHandler(w, r, map[string]any{"items": loadRegistry(), "total": len(loadRegistry())})
+	})
+	mux.Get("/api/v1/instrument-mappings", func(w http.ResponseWriter, r *http.Request) {
+		jsonHandler(w, r, map[string]any{"items": loadRegistry(), "total": len(loadRegistry()), "metadata_limitation": "Current metadata candidates do not establish historical listing or mapping validity."})
+	})
+	mux.Get("/api/v1/coverage", func(w http.ResponseWriter, r *http.Request) {
+		d := load()
+		loaded := []string{}
+		missing := []string{}
+		if len(d.Observations) > 0 {
+			loaded = append(loaded, "candles_1m")
+		} else {
+			missing = append(missing, "candles_1m")
+		}
+		if fills, ok := loadFills(); ok {
+			loaded = append(loaded, "fills_spot", "fills_perp")
+			_ = fills
+		} else {
+			missing = append(missing, "fills_spot", "fills_perp")
+		}
+		jsonHandler(w, r, map[string]any{"available": len(d.Observations) > 0, "revision": d.Revision, "as_of": d.AsOf, "observations": len(d.Observations), "pairs": len(d.Pairs), "method": "Synchronized completed 1-minute candle closes", "loaded_datasets": loaded, "not_ingested_datasets": missing, "excluded_asset_classes": []string{"outcome"}, "mapping_limitation": "Current metadata snapshots do not establish historical mapping validity."})
+	})
+	mux.Get("/api/v1/pairs/{id}/basis", func(w http.ResponseWriter, r *http.Request) {
+		id, err := url.PathUnescape(chi.URLParam(r, "id"))
+		if err != nil || id == "" {
+			http.Error(w, "invalid pair id", http.StatusBadRequest)
+			return
+		}
+		d := load()
+		limit := 1000
+		if q := r.URL.Query().Get("limit"); q != "" {
+			n, e := strconv.Atoi(q)
+			if e != nil || n < 1 || n > 5000 {
+				http.Error(w, "limit must be between 1 and 5000", 400)
+				return
+			}
+			limit = n
+		}
+		out := make([]Observation, 0)
+		for _, o := range d.Observations {
+			if o.PairID == id {
+				out = append(out, o)
+			}
+		}
+		total := len(out)
+		if len(out) > limit {
+			out = out[len(out)-limit:]
+		}
+		jsonHandler(w, r, map[string]any{"items": out, "total": total, "unit": "basis points", "method": "(perpetual close / spot close - 1) * 10000"})
+	})
+	mux.Get("/api/v1/pairs/{id}/statistics", func(w http.ResponseWriter, r *http.Request) {
+		id, err := url.PathUnescape(chi.URLParam(r, "id"))
+		if err != nil || id == "" {
+			http.Error(w, "invalid pair id", http.StatusBadRequest)
+			return
+		}
+		d := load()
+		stats, ok := basisStatistics(id, d.Observations)
+		if !ok {
+			jsonHandler(w, r, map[string]any{"available": false, "reason": "No valid basis observations are available for this pair."})
+			return
+		}
+		jsonHandler(w, r, map[string]any{"available": true, "revision": d.Revision, "method": "Population statistics over observed synchronized candle closes; zero crossings ignore exact-zero observations", "unit": "basis points", "statistics": stats})
+	})
+	mux.Get("/api/v1/pairs/{id}/volume", func(w http.ResponseWriter, r *http.Request) {
+		id, err := url.PathUnescape(chi.URLParam(r, "id"))
+		if err != nil || id == "" {
+			http.Error(w, "invalid pair id", http.StatusBadRequest)
+			return
+		}
+		d, ok := loadFills()
+		if !ok {
+			jsonHandler(w, r, map[string]any{"available": false, "reason": "Crossed fill partitions have not been ingested."})
+			return
+		}
+		limit := 5000
+		if q := r.URL.Query().Get("limit"); q != "" {
+			n, err := strconv.Atoi(q)
+			if err != nil || n < 1 || n > 5000 {
+				http.Error(w, "limit must be between 1 and 5000", 400)
+				return
+			}
+			limit = n
+		}
+		items := make([]VolumeObservation, 0)
+		for _, item := range d.Observations {
+			if item.PairID == id {
+				items = append(items, item)
+			}
+		}
+		total := len(items)
+		if total == 0 {
+			jsonHandler(w, r, map[string]any{"available": false, "reason": "No crossed fills for this mapping in the selected starter window.", "revision": d.Revision})
+			return
+		}
+		if len(items) > limit {
+			items = items[len(items)-limit:]
+		}
+		jsonHandler(w, r, map[string]any{"available": true, "items": items, "total": total, "revision": d.Revision, "method": d.Method, "base_volume_unit": "underlying token", "quote_notional_unit": "USDC", "vwap_alignment": "same completed UTC minute; minimum three crossed executions on each leg"})
+	})
+	mux.Get("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		threshold := 50.0
+		if raw := r.URL.Query().Get("threshold_bps"); raw != "" {
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 10000 {
+				http.Error(w, "threshold_bps must be greater than 0 and at most 10000", 400)
+				return
+			}
+			threshold = v
+		}
+		minutes := 10
+		if raw := r.URL.Query().Get("min_duration_minutes"); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 1 || v > 10080 {
+				http.Error(w, "min_duration_minutes must be between 1 and 10080", 400)
+				return
+			}
+			minutes = v
+		}
+		d := load()
+		if len(d.Observations) == 0 {
+			jsonHandler(w, r, map[string]any{"available": false, "items": []DivergenceEvent{}, "reason": "No processed historical candle observations are available."})
+			return
+		}
+		items := detectEvents(d.Observations, threshold, time.Duration(minutes)*time.Minute)
+		if pairID := r.URL.Query().Get("pair_id"); pairID != "" {
+			filtered := items[:0]
+			for _, e := range items {
+				if e.PairID == pairID {
+					filtered = append(filtered, e)
+				}
+			}
+			items = filtered
+		}
+		jsonHandler(w, r, map[string]any{"available": true, "items": items, "total": len(items), "revision": d.Revision, "threshold_bps": threshold, "min_duration_minutes": minutes, "maximum_intervening_gap_minutes": 1, "method": "Absolute basis threshold; consecutive qualifying observations are merged across at most one missing minute. Duration includes the final one-minute candle interval. Events ending at the pair's final observation are right-censored.", "limitations": "Events are research filters, not trading signals. Starter coverage is limited to the ingested historical interval."})
+	})
+	mux.Get("/api/v1/sources", func(w http.ResponseWriter, r *http.Request) {
+		loaded := []string{"candles_1m"}
+		missing := []string{"fills_spot", "fills_perp"}
+		if _, ok := loadFills(); ok {
+			loaded = append(loaded, missing...)
+			missing = []string{}
+		}
+		jsonHandler(w, r, map[string]any{"sources": []any{map[string]any{"name": "Hydromancer Hyperliquid Reservoir", "license": "CC BY 4.0", "revision": "6b40203b4363771c26d4b1ecfda7dca92263e3d4", "available_datasets": []string{"candles_1m", "fills_spot", "fills_perp"}, "loaded_datasets": loaded, "not_ingested_datasets": missing, "snapshot": "2025-11-18 through 2026-11-17"}}})
+	})
+	mux.Get("/api/v1/exports/markets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=markets.csv")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		writer := csv.NewWriter(w)
+		_ = writer.Write([]string{"asset", "spot_market", "perpetual_market", "venue", "quote", "mapping_status", "evidence"})
+		for _, p := range loadRegistry() {
+			_ = writer.Write([]string{csvValue(p["asset"]), csvValue(p["spot"]), csvValue(p["perp"]), csvValue(p["venue"]), csvValue(p["quote"]), csvValue(p["status"]), csvValue(p["evidence"])})
+		}
+		writer.Flush()
+	})
+	server := &http.Server{Addr: env("API_ADDR", ":8080"), Handler: headers(mux), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	log.Printf("Basis Observatory API listening on %s", server.Addr)
+	log.Fatal(server.ListenAndServe())
+}
+func mean(xs []float64) float64 {
+	if len(xs) == 0 {
+		return 0
+	}
+	s := 0.0
+	for _, x := range xs {
+		s += x
+	}
+	return s / float64(len(xs))
+}
+func summarizePairs(pairs []map[string]any, observations []Observation) []map[string]any {
+	byID := make(map[string][]Observation, len(pairs))
+	for _, o := range observations {
+		byID[o.PairID] = append(byID[o.PairID], o)
+	}
+	result := make([]map[string]any, 0, len(pairs))
+	for _, p := range pairs {
+		row := make(map[string]any, len(p)+5)
+		for k, v := range p {
+			row[k] = v
+		}
+		items := byID[fmt.Sprint(p["id"])]
+		row["observations"] = len(items)
+		if len(items) > 0 {
+			latest := items[len(items)-1]
+			row["spot_price"], row["perp_price"], row["basis_bps"], row["latest_at"] = latest.Spot, latest.Perp, latest.BasisBps, latest.Minute
+			var sum float64
+			for _, item := range items {
+				sum += item.BasisBps
+			}
+			row["mean_basis_bps"] = sum / float64(len(items))
+		}
+		result = append(result, row)
+	}
+	return result
+}
+func csvValue(value any) string {
+	s := fmt.Sprint(value)
+	if s == "<nil>" {
+		return ""
+	}
+	if len(s) > 0 && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
+func env(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+func headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		if origin := os.Getenv("CORS_ORIGIN"); origin != "" && r.Header.Get("Origin") == origin {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
