@@ -1,0 +1,13 @@
+.git
+node_modules
+**/node_modules
+**/.next
+target
+**/target
+.env
+.env.*
+data/raw
+data/normalized
+data/processed
+data/warehouse
+.pnpm-store

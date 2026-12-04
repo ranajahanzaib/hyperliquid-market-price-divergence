@@ -1,0 +1,26 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      API_ADDR: :8080
+      BASIS_DATA_FILE: /data/processed/basis.json
+      BASIS_FILL_DATA_FILE: /data/processed/fills.json
+      PAIR_REGISTRY_FILE: /config/pairs.json
+      CORS_ORIGIN: http://localhost:3000
+    volumes:
+      - ./data:/data:ro
+      - ./config:/config:ro
+    ports:
+      - "8080:8080"
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8080
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
