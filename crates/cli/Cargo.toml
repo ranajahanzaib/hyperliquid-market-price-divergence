@@ -1,0 +1,17 @@
+[package]
+name = "basis-observatory"
+version = "0.1.0"
+edition = "2024"
+description = "Ingest and analyze historical Hyperliquid spot and perpetual market data"
+license = "MIT"
+repository = "https://github.com/ranajahanzaib/hyperliquid-market-price-divergence"
+
+[dependencies]
+anyhow = "*"
+chrono = { version = "*", features = ["serde"] }
+clap = { version = "*", features = ["derive"] }
+polars = { version = "*", features = ["parquet", "lazy", "dtype-decimal"] }
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"
+sha2 = "*"
+reqwest = { version = "*", features = ["blocking", "json"] }
