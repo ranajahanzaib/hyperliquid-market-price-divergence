@@ -1,6 +1,7 @@
 {
   "name": "basis-observatory",
   "private": true,
+  "packageManager": "pnpm@11.29.0",
   "scripts": {
     "dev": "pnpm --filter @basis-observatory/web dev",
     "build": "pnpm --filter @basis-observatory/web build",
