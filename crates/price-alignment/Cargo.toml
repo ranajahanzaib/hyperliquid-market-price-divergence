@@ -1,0 +1,8 @@
+[package]
+name = "price-alignment"
+version = "0.1.0"
+edition = "2024"
+description = "Temporal alignment of spot and perpetual market observations"
+license = "MIT"
+
+[dependencies]

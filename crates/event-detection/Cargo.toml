@@ -1,0 +1,11 @@
+[package]
+name = "event-detection"
+version = "0.1.0"
+edition = "2024"
+description = "Historical basis divergence event detection"
+license = "MIT"
+
+[dependencies]
+basis-engine = { path = "../basis-engine" }
+chrono = { version = "*", features = ["serde"] }
+serde = { version = "*", features = ["derive"] }

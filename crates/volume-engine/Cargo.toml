@@ -1,0 +1,12 @@
+[package]
+name = "volume-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Crossed-fill volume aggregation and VWAP basis calculations"
+license = "MIT"
+
+[dependencies]
+anyhow = "*"
+instrument-registry = { path = "../instrument-registry" }
+price-alignment = { path = "../price-alignment" }
+serde = { version = "*", features = ["derive"] }

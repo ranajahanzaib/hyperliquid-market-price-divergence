@@ -23,7 +23,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Rust tests
-        run: cargo test -p basis-observatory
+        run: cargo test --workspace
       - name: Go checks
         working-directory: apps/api
         run: go test ./... && go vet ./...

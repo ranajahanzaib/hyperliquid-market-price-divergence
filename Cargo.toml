@@ -1,3 +1,13 @@
 [workspace]
-members = ["crates/cli"]
+members = [
+  "crates/ingestion",
+  "crates/instrument-registry",
+  "crates/normalization",
+  "crates/price-alignment",
+  "crates/basis-engine",
+  "crates/volume-engine",
+  "crates/event-detection",
+  "crates/data-quality",
+  "crates/cli",
+]
 resolver = "2"
