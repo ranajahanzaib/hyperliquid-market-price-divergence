@@ -1,0 +1,11 @@
+[package]
+name = "normalization"
+version = "0.1.0"
+edition = "2024"
+description = "Timestamp, price, and quantity normalization for Hyperliquid market data"
+license = "MIT"
+
+[dependencies]
+anyhow = "*"
+chrono = { version = "*", features = ["serde"] }
+polars = { version = "*", features = ["parquet", "lazy", "dtype-decimal"] }
