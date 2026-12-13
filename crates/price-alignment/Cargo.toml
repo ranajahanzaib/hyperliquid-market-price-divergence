@@ -6,3 +6,4 @@ description = "Temporal alignment of spot and perpetual market observations"
 license = "MIT"
 
 [dependencies]
+chrono = "*"
