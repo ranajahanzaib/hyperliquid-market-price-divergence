@@ -2488,6 +2488,9 @@ dependencies = [
 [[package]]
 name = "price-alignment"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+]
 
 [[package]]
 name = "proc-macro2"
