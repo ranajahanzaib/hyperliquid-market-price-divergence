@@ -9,32 +9,44 @@ paths:
   /healthz:
     get:
       summary: Process health
+      description: Liveness only; does not require an analytical dataset.
       responses:
         "200": { description: API process is healthy }
   /readyz:
     get:
       summary: Analytical dataset readiness
+      description: Returns 200 with an observation count when the local basis snapshot is non-empty; otherwise returns 503.
       responses:
         "200": { description: A processed dataset is available }
         "503": { description: No processed dataset is available }
   /api/v1/overview:
     get:
       summary: Overview observations and computed summary
+      description: Returns source revision, as-of time, pair and observation counts, mean signed and absolute basis in basis points, and the observed series. An unavailable dataset returns available=false and zero counts.
       responses:
         "200": { description: Overview, including explicit availability state }
   /api/v1/markets:
     get:
       summary: Candidate mappings with observed values where available
+      description: Returns registry candidates enriched with observation count and latest/mean basis values when available.
       responses:
         "200": { description: Market comparison rows }
+  /api/v1/instruments:
+    get:
+      summary: Candidate instrument registry
+      description: Returns registry items and their total count.
+      responses:
+        "200": { description: Instrument candidate rows }
   /api/v1/instrument-mappings:
     get:
       summary: Versioned instrument mapping candidates
+      description: Returns mapping candidates and evidence. Current metadata does not establish historical mapping validity.
       responses:
         "200": { description: Mapping evidence and historical limitations }
   /api/v1/pairs/{id}/basis:
     get:
       summary: Bounded basis series
+      description: Returns the most recent observations for the path pair ID, total matching observations, unit, and calculation method. Values use synchronized completed one-minute candle closes; no missing rows are filled.
       parameters:
         - in: path
           name: id
@@ -49,6 +61,7 @@ paths:
   /api/v1/pairs/{id}/volume:
     get:
       summary: Crossed-fill volume and VWAP aggregates
+      description: Returns per-minute execution counts, normalized base quantities, USDC quote notionals, VWAP and execution-size summaries, volume ratio/share, and VWAP basis where eligible. Missing fill data or pair observations are reported with available=false.
       parameters:
         - in: path
           name: id
@@ -68,6 +81,7 @@ paths:
   /api/v1/pairs/{id}/statistics:
     get:
       summary: Descriptive basis statistics for one mapped pair
+      description: Population statistics and empirical quantiles over valid observed synchronized candle closes; exact-zero observations are ignored for zero-crossing counts. Returns available=false when the pair has no valid observations.
       parameters:
         - in: path
           name: id
@@ -81,11 +95,13 @@ paths:
   /api/v1/coverage:
     get:
       summary: Starter coverage metadata
+      description: Reports revision, as-of time, counts, alignment method, loaded and un-ingested datasets, excluded asset classes, and mapping limitation.
       responses:
         "200": { description: Source revision, range, and alignment }
   /api/v1/events:
     get:
       summary: Historical absolute-basis threshold episodes
+      description: Merges consecutive qualifying observations across at most one missing minute. Event duration includes the final one-minute interval; episodes ending at the pair's final observation are right-censored. Events are research filters, not trading signals.
       parameters:
         - in: query
           name: threshold_bps
@@ -109,8 +125,15 @@ paths:
   /api/v1/exports/markets:
     get:
       summary: Export mapping candidates as CSV
+      description: Exports registry candidates with asset, spot/perpetual market, venue, quote, mapping status, and evidence columns.
       responses:
         "200":
           description: CSV mapping export
           content:
             text/csv: {}
+  /api/v1/sources:
+    get:
+      summary: Dataset source attribution and ingestion state
+      description: Returns dataset name, license, immutable revision, available/loaded/not-ingested datasets, and snapshot coverage range.
+      responses:
+        "200": { description: Source metadata }
