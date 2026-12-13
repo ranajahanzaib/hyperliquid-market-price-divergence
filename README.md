@@ -181,7 +181,11 @@ make build
 make validate
 ```
 
-These commands cover Rust basis semantics and timestamp handling, Go compilation and unit tests, frontend type checking, production builds, and configuration validation. Ingestion and query benchmarks have not been published, so no performance guarantees are stated.
+These commands cover Rust basis semantics and timestamp handling, Go compilation and unit tests, frontend type checking, production builds, and configuration validation. Run `make benchmark` separately for the opt-in measured ingestion/query workloads described below.
+
+## Benchmarks
+
+Run `make benchmark` to build and execute the opt-in Rust/Polars ingestion and DuckDB query benchmarks. The deterministic fixture is generated locally; `BENCH_ROWS` changes its row count and `BENCH_ITERATIONS` changes the total iteration count (the first two runs are warm-ups). The command reports the measured median latency and input rows per second. See [docs/benchmarks.md](docs/benchmarks.md) for the benchmark workload and one measured run. Synthetic fixture results are machine-specific and must not be read as performance guarantees for the full Reservoir archive.
 
 ## License & Custom Work
 
