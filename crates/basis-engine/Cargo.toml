@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "*"
+chrono = "*"
 instrument-registry = { path = "../instrument-registry" }
 price-alignment = { path = "../price-alignment" }
 serde = { version = "*", features = ["derive"] }

@@ -14,7 +14,7 @@ The current implementation includes:
 - A seven-day, pinned-revision starter window with atomic downloads and a SHA-256 provenance manifest.
 - A versioned candidate mapping registry derived from official Hyperliquid `spotMeta` and `meta` snapshots.
 - HYPE `@107` and canonical PURR/USDC are accepted for the starter; other numeric spot IDs remain unresolved until dated metadata confirms their historical identity.
-- Synchronized completed one-minute close basis calculations, with no missing-interval fill or look-ahead.
+- Synchronized completed one-minute basis calculations plus log basis, time-windowed rolling statistics, and premium/discount phase analytics in the generated snapshot; missing intervals are not filled.
 - Crossed-fill volume aggregates, descriptive basis statistics, and configurable absolute-basis event episodes.
 - A Go REST API and a responsive dark-first Next.js dashboard with price, basis, volume, and distribution charts, methodology notes, market search, and explicit data-availability states.
 
