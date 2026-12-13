@@ -58,17 +58,22 @@ Cross-venue comparisons, prior-only statistical event detectors, alert replay, p
 ## Architecture
 
 ```text
-Hydromancer Reservoir Parquet (pinned revision)
-          │
-          ▼
-Rust + Polars ingestion ──► raw daily Parquet + provenance manifest
-          │
-          ▼
-matched completed-candle basis JSON (local, gitignored)
-          │
-          ├──► Go REST API :8080
-          └──► Next.js dashboard :3000 (ECharts)
+Hydromancer Reservoir (pinned snapshot)      Hyperliquid order-book feeds (future, optional)
+             │                                               │
+             ▼                                               ▼
+     Rust + Polars ingestion                         Order-book adapters
+             │                                               │
+             ├── raw Parquet + provenance                     └── normalized snapshots
+             ▼                                                      │
+     completed-candle basis + crossed-fill aggregates               ▼
+     (local JSON; gitignored)                         executable-basis extension
+             │                                         (separate from core API)
+             ├───────────────────────┐
+             ▼                       ▼
+       Go REST API :8080       Next.js dashboard :3000 (ECharts)
 ```
+
+The core build reads the historical `candles_1m` dataset and optionally the spot/perpetual fill datasets. It has no order-book dependency. The optional order-book interface and its data-quality requirements are described in [docs/orderbook-extension.md](docs/orderbook-extension.md). The diagram describes the current data flow and a proposed extension boundary; the order-book adapters and executable-basis calculations are not implemented.
 
 ## Requirements
 
@@ -118,17 +123,31 @@ set +a
 
 ## API
 
-- `GET /healthz` — process health.
-- `GET /readyz` — dataset readiness.
-- `GET /api/v1/overview` — aggregate and observations.
-- `GET /api/v1/markets` — mapping candidates with observed values where available.
-- `GET /api/v1/coverage` — coverage and methodology metadata.
-- `GET /api/v1/pairs/{id}/basis?limit=1000` — bounded basis series (limit 1–5000).
-- `GET /api/v1/pairs/{id}/statistics` — descriptive basis statistics and empirical quantiles.
-- `GET /api/v1/pairs/{id}/volume?limit=5000` — crossed-fill quantities, USDC notionals, execution counts, and eligible VWAP basis.
-- `GET /api/v1/events?threshold_bps=50&min_duration_minutes=10` — absolute-basis episodes with duration and right-censoring status; optional `pair_id` filter.
-- `GET /api/v1/sources` — source attribution and revision.
-- `GET /api/v1/exports/markets` — CSV export of candidate mappings.
+The API listens on `http://localhost:8080` by default. Its machine-readable OpenAPI 3.1 contract is [apps/api/openapi.yaml](apps/api/openapi.yaml). All routes are read-only `GET` endpoints. JSON endpoints return `application/json`; CSV export returns `text/csv`. Missing datasets are represented by explicit `available: false` responses (or `503` for readiness), never by synthetic zero-valued observations. Invalid query parameters return `400`.
+
+| Endpoint | Purpose and response |
+| --- | --- |
+| `GET /healthz` | Process liveness: `{"status":"ok"}`. Does not require data. |
+| `GET /readyz` | Readiness: `200` with status and observation count when basis data is loaded; `503` when unavailable. |
+| `GET /api/v1/overview` | Availability, source revision, as-of time, pair/observation counts, mean signed and absolute basis (bps), and the observed series. |
+| `GET /api/v1/markets` | Candidate mapping rows enriched with observed count, latest prices/basis/time, and mean basis when data exists. |
+| `GET /api/v1/instruments` | Candidate instrument registry items and total. |
+| `GET /api/v1/instrument-mappings` | Mapping candidates, evidence, and the current-metadata historical validity limitation. |
+| `GET /api/v1/coverage` | Revision, as-of time, observation/pair counts, alignment method, loaded and un-ingested datasets, exclusions, and mapping limitation. |
+| `GET /api/v1/pairs/{id}/basis?limit=1000` | Latest observations for the pair, total count, unit, and formula. `limit` is 1–5000 (default 1000). |
+| `GET /api/v1/pairs/{id}/statistics` | Population statistics and empirical quantiles for observed synchronized closes, or an explicit unavailable response. |
+| `GET /api/v1/pairs/{id}/volume?limit=5000` | Crossed-fill counts, base quantities, USDC notionals, VWAP and execution-size statistics, ratios, shares, and eligible same-minute VWAP basis. `limit` is 1–5000 (default 5000). |
+| `GET /api/v1/events?threshold_bps=50&min_duration_minutes=10&pair_id=...` | Absolute-basis episodes with thresholds, method, duration, and right-censoring. `threshold_bps` is greater than 0 and at most 10000; duration is 1–10080 minutes (defaults 50 and 10). `pair_id` is optional. |
+| `GET /api/v1/sources` | Dataset source, license, immutable revision, snapshot range, and loaded/un-ingested datasets. |
+| `GET /api/v1/exports/markets` | Candidate mapping CSV with asset, markets, venue, quote, status, and evidence. |
+
+Pair IDs are the registry `id` values. Path segments must be URL-encoded when they contain reserved characters. The API currently reads local JSON snapshots; it does not expose alert mutation, order execution, or live market data. The documented response shapes and validation bounds are in the OpenAPI file; implementation-specific methodology and unavailable states are included in each operation's description.
+
+## Configuration and trusted-local deployment
+
+The default setup is intended for a developer-controlled machine or a trusted private network. The API and web server bind to all container interfaces in Docker Compose, and Compose publishes ports `8080` and `3000` on the host. The API has security headers and allows only the configured `CORS_ORIGIN`, but it has no authentication or authorization. CORS is a browser policy, not an access control boundary. Do not expose either service directly to the public internet. For shared or public deployment, place them behind an authenticated, TLS-terminating reverse proxy and add authorization, request limits, and operational monitoring; mutable alert/settings APIs would also require per-user authorization if added.
+
+Compose mounts `data/` and `config/` read-only into the API container. Keep downloaded data and local environment files on trusted storage, do not commit credentials, and restrict host/firewall access to the local users who should see the historical dataset. The application does not request wallet keys or exchange credentials. To change local ports and paths, use `.env.example`; `API_ADDR` controls the API listener and `CORS_ORIGIN` must match the browser origin. `BASIS_DATA_FILE`, `BASIS_FILL_DATA_FILE`, and `PAIR_REGISTRY_FILE` select the API's local inputs. The frontend's `NEXT_PUBLIC_API_URL` is public browser configuration and must not contain secrets.
 
 ## Methodology
 
