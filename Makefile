@@ -1,4 +1,4 @@
-.PHONY: setup estimate ingest-starter ingest-candles api web dev test build validate
+.PHONY: setup estimate ingest-starter ingest-candles api web dev test build validate benchmark
 
 setup:
 	cd apps/web && pnpm install
@@ -37,3 +37,6 @@ validate:
 	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo run -p basis-observatory -- estimate
 	cd apps/api && GOCACHE=$${GOCACHE:-/tmp/basis-gocache} GOPATH=$${GOPATH:-/tmp/basis-gopath} go vet ./...
 	cd apps/web && pnpm typecheck
+
+benchmark:
+	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo run --manifest-path crates/benchmarks/Cargo.toml --release
