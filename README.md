@@ -137,7 +137,7 @@ The API listens on `http://localhost:8080` by default. Its machine-readable Open
 | `GET /api/v1/pairs/{id}/basis?limit=1000` | Latest observations for the pair, total count, unit, and formula. `limit` is 1–5000 (default 1000). |
 | `GET /api/v1/pairs/{id}/statistics` | Population statistics and empirical quantiles for observed synchronized closes, or an explicit unavailable response. |
 | `GET /api/v1/pairs/{id}/volume?limit=5000` | Crossed-fill counts, base quantities, USDC notionals, VWAP and execution-size statistics, ratios, shares, and eligible same-minute VWAP basis. `limit` is 1–5000 (default 5000). |
-| `GET /api/v1/events?threshold_bps=50&min_duration_minutes=10&pair_id=...` | Absolute-basis episodes with thresholds, method, duration, and right-censoring. `threshold_bps` is greater than 0 and at most 10000; duration is 1–10080 minutes (defaults 50 and 10). `pair_id` is optional. |
+| `GET /api/v1/events?detector=rolling_z_score&threshold=3&lookback=120&min_history=30` | Prior-only absolute-basis, rolling z-score, historical percentile, robust MAD, rapid expansion/contraction, or unusual volume divergence episodes. Also accepts `min_duration_minutes` (1–10080, default 10) and optional `pair_id`. The legacy absolute detector accepts `threshold_bps` (greater than 0 and at most 10000). See [event detector definitions](apps/api/docs/event-detection.md). |
 | `GET /api/v1/sources` | Dataset source, license, immutable revision, snapshot range, and loaded/un-ingested datasets. |
 | `GET /api/v1/exports/markets` | Candidate mapping CSV with asset, markets, venue, quote, status, and evidence. |
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -244,11 +243,28 @@ func main() {
 		jsonHandler(w, r, map[string]any{"available": true, "items": items, "total": total, "revision": d.Revision, "method": d.Method, "base_volume_unit": "underlying token", "quote_notional_unit": "USDC", "vwap_alignment": "same completed UTC minute; minimum three crossed executions on each leg"})
 	})
 	mux.Get("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
-		threshold := 50.0
-		if raw := r.URL.Query().Get("threshold_bps"); raw != "" {
+		detector := r.URL.Query().Get("detector")
+		if detector == "" {
+			detector = "absolute_basis_threshold"
+		}
+		defaults := map[string]float64{"absolute_basis_threshold": 50, "rolling_z_score": 3, "historical_percentile": 0.99, "robust_mad": 3, "rapid_expansion": 5, "rapid_contraction": 5, "unusual_volume_divergence": 3}
+		threshold, supported := defaults[detector]
+		if !supported {
+			http.Error(w, "unsupported detector", http.StatusBadRequest)
+			return
+		}
+		if detector != "absolute_basis_threshold" && r.URL.Query().Get("threshold_bps") != "" {
+			http.Error(w, "threshold_bps is only valid for absolute_basis_threshold; use threshold for other detectors", http.StatusBadRequest)
+			return
+		}
+		thresholdParam := "threshold"
+		if detector == "absolute_basis_threshold" && r.URL.Query().Get("threshold_bps") != "" {
+			thresholdParam = "threshold_bps"
+		}
+		if raw := r.URL.Query().Get(thresholdParam); raw != "" {
 			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 10000 {
-				http.Error(w, "threshold_bps must be greater than 0 and at most 10000", 400)
+			if err != nil || !finite(v) || v <= 0 || (detector == "historical_percentile" && (v <= 0.5 || v >= 1)) || (detector != "historical_percentile" && v > 10000) {
+				http.Error(w, "invalid detector threshold", http.StatusBadRequest)
 				return
 			}
 			threshold = v
@@ -262,12 +278,23 @@ func main() {
 			}
 			minutes = v
 		}
+		lookback, err := boundedQueryInt(r, "lookback", 120, 10, 10000)
+		if err != nil {
+			http.Error(w, "lookback must be between 10 and 10000", http.StatusBadRequest)
+			return
+		}
+		minHistory, err := boundedQueryInt(r, "min_history", 30, 10, 10000)
+		if err != nil || minHistory > lookback {
+			http.Error(w, "min_history must be between 10 and lookback", http.StatusBadRequest)
+			return
+		}
 		d := load()
 		if len(d.Observations) == 0 {
 			jsonHandler(w, r, map[string]any{"available": false, "items": []DivergenceEvent{}, "reason": "No processed historical candle observations are available."})
 			return
 		}
-		items := detectEvents(d.Observations, threshold, time.Duration(minutes)*time.Minute)
+		config := eventDetectorConfig{method: detector, threshold: threshold, lookback: lookback, minHistory: minHistory}
+		items := detectEventsWithConfig(d.Observations, config, time.Duration(minutes)*time.Minute)
 		if pairID := r.URL.Query().Get("pair_id"); pairID != "" {
 			filtered := items[:0]
 			for _, e := range items {
@@ -277,7 +304,11 @@ func main() {
 			}
 			items = filtered
 		}
-		jsonHandler(w, r, map[string]any{"available": true, "items": items, "total": len(items), "revision": d.Revision, "threshold_bps": threshold, "min_duration_minutes": minutes, "maximum_intervening_gap_minutes": 1, "method": "Absolute basis threshold; consecutive qualifying observations are merged across at most one missing minute. Duration includes the final one-minute candle interval. Events ending at the pair's final observation are right-censored.", "limitations": "Events are research filters, not trading signals. Starter coverage is limited to the ingested historical interval."})
+		thresholdBps := any(nil)
+		if detector == "absolute_basis_threshold" {
+			thresholdBps = threshold
+		}
+		jsonHandler(w, r, map[string]any{"available": true, "items": items, "total": len(items), "revision": d.Revision, "detector": detector, "detector_threshold": threshold, "threshold_bps": thresholdBps, "min_duration_minutes": minutes, "lookback_observations": lookback, "minimum_history_observations": minHistory, "maximum_intervening_gap_minutes": 1, "method": "Each statistical baseline uses only earlier observations for the same pair; the evaluated observation is excluded. Events merge across at most one missing minute, include the final one-minute candle interval, and are right-censored at the pair's final observation.", "limitations": "Events are research filters, not trading signals. Statistical and percentile detectors require the configured prior-history minimum. Volume divergence uses candle volume, not crossed-fill volume. Starter coverage is limited to the ingested historical interval."})
 	})
 	mux.Get("/api/v1/sources", func(w http.ResponseWriter, r *http.Request) {
 		loaded := []string{"candles_1m"}
@@ -354,6 +385,17 @@ func env(k, d string) string {
 		return v
 	}
 	return d
+}
+func boundedQueryInt(r *http.Request, key string, fallback, minimum, maximum int) (int, error) {
+	raw := r.URL.Query().Get(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < minimum || value > maximum {
+		return 0, fmt.Errorf("%s must be between %d and %d", key, minimum, maximum)
+	}
+	return value, nil
 }
 func headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
