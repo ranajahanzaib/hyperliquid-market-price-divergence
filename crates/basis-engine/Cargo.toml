@@ -1,0 +1,12 @@
+[package]
+name = "basis-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Spot and perpetual basis calculation engine"
+license = "MIT"
+
+[dependencies]
+anyhow = "*"
+instrument-registry = { path = "../instrument-registry" }
+price-alignment = { path = "../price-alignment" }
+serde = { version = "*", features = ["derive"] }

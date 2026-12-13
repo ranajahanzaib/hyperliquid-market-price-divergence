@@ -8,10 +8,15 @@ repository = "https://github.com/ranajahanzaib/hyperliquid-market-price-divergen
 
 [dependencies]
 anyhow = "*"
+basis-engine = { path = "../basis-engine" }
 chrono = { version = "*", features = ["serde"] }
 clap = { version = "*", features = ["derive"] }
+data-quality = { path = "../data-quality" }
+event-detection = { path = "../event-detection" }
+ingestion = { path = "../ingestion" }
+instrument-registry = { path = "../instrument-registry" }
+normalization = { path = "../normalization" }
 polars = { version = "*", features = ["parquet", "lazy", "dtype-decimal"] }
-serde = { version = "*", features = ["derive"] }
+price-alignment = { path = "../price-alignment" }
 serde_json = "*"
-sha2 = "*"
-reqwest = { version = "*", features = ["blocking", "json"] }
+volume-engine = { path = "../volume-engine" }

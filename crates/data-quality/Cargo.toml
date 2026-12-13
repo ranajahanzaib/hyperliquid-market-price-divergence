@@ -1,0 +1,12 @@
+[package]
+name = "data-quality"
+version = "0.1.0"
+edition = "2024"
+description = "Data quality reporting and atomic output publication"
+license = "MIT"
+
+[dependencies]
+anyhow = "*"
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"
+volume-engine = { path = "../volume-engine" }

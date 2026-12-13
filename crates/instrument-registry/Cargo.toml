@@ -1,0 +1,11 @@
+[package]
+name = "instrument-registry"
+version = "0.1.0"
+edition = "2024"
+description = "Canonical spot and perpetual instrument mapping registry"
+license = "MIT"
+
+[dependencies]
+anyhow = "*"
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"

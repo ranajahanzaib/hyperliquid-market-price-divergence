@@ -24,7 +24,7 @@ dev:
 	@echo 'Run `make api` and `make web` in separate terminals.'
 
 test:
-	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo test -p basis-observatory
+	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo test --workspace
 	cd apps/api && GOCACHE=$${GOCACHE:-/tmp/basis-gocache} GOPATH=$${GOPATH:-/tmp/basis-gopath} go test ./...
 	cd apps/web && pnpm typecheck
 
