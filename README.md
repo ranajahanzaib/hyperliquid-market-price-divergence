@@ -200,3 +200,5 @@ Run `make benchmark` to build and execute the opt-in Rust/Polars ingestion and D
 **Author:** Rana Jahanzaib
 
 **Need this built for your stack?** Email me what you're working on: work@withrana.com
+
+Alert rules, historical replay results, watchlists, and local preferences are stored in SQLite. Configure the database with `ALERT_DB_PATH`; Docker Compose uses a persistent named volume. See [docs/alerts.md](apps/api/docs/alerts.md) for the endpoints and replay conditions.

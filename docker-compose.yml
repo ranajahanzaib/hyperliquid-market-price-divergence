@@ -7,10 +7,12 @@ services:
       API_ADDR: :8080
       BASIS_DATA_FILE: /data/processed/basis.json
       BASIS_FILL_DATA_FILE: /data/processed/fills.json
+      ALERT_DB_PATH: /state/alerts.sqlite
       PAIR_REGISTRY_FILE: /config/pairs.json
       CORS_ORIGIN: http://localhost:3000
     volumes:
       - ./data:/data:ro
+      - alert-store:/state
       - ./config:/config:ro
     ports:
       - "8080:8080"
@@ -24,3 +26,6 @@ services:
       - api
     ports:
       - "3000:3000"
+
+volumes:
+  alert-store:

@@ -104,6 +104,7 @@ data/processed/**
 data/warehouse/**
 data/metadata/ingestion_manifest.json
 data/metadata/*report.json
+data/*.sqlite*
 !data/**/.gitkeep
 
 # Local package manager cache
