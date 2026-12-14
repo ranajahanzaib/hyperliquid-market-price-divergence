@@ -23,7 +23,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Obs = {
   minute: string;
@@ -136,12 +136,6 @@ type BasisStats = {
   p95_basis_bps: number;
   p99_basis_bps: number;
 };
-type StatsData = {
-  available: boolean;
-  reason?: string;
-  statistics?: BasisStats;
-  method?: string;
-};
 const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
 const nav = [
   {
@@ -187,6 +181,60 @@ const formatUTC = (value: string) =>
     timeStyle: "medium",
     hour12: false,
   }).format(new Date(value)) + " UTC";
+
+function summarizeRows(rows: Obs[], pairId: string): BasisStats | null {
+  const values = rows.map((row) => row.basis_bps).filter(Number.isFinite);
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  const quantile = (fraction: number) =>
+    sorted[Math.max(0, Math.ceil(fraction * n) - 1)];
+  const mean = sorted.reduce((sum, value) => sum + value, 0) / n;
+  const median = n % 2
+    ? sorted[Math.floor(n / 2)]
+    : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+  const variance = sorted.reduce((sum, value) => sum + (value - mean) ** 2, 0) / n;
+  let premium = 0;
+  let discount = 0;
+  let zeroCrossings = 0;
+  let previousSign = 0;
+  for (const value of values) {
+    const sign = Math.sign(value);
+    if (sign > 0) premium++;
+    if (sign < 0) discount++;
+    if (sign && previousSign && sign !== previousSign) zeroCrossings++;
+    if (sign) previousSign = sign;
+  }
+  const squareMean = sorted.reduce((sum, value) => sum + value * value, 0) / n;
+  return {
+    pair_id: pairId,
+    observations: n,
+    mean_basis_bps: mean,
+    median_basis_bps: median,
+    min_basis_bps: sorted[0],
+    max_basis_bps: sorted[n - 1],
+    stddev_basis_bps: Math.sqrt(variance),
+    mean_absolute_basis_bps: sorted.reduce((sum, value) => sum + Math.abs(value), 0) / n,
+    rms_basis_bps: Math.sqrt(squareMean),
+    premium_percent: (premium / n) * 100,
+    discount_percent: (discount / n) * 100,
+    zero_crossings: zeroCrossings,
+    p10_basis_bps: quantile(0.1),
+    p25_basis_bps: quantile(0.25),
+    p50_basis_bps: median,
+    p75_basis_bps: quantile(0.75),
+    p90_basis_bps: quantile(0.9),
+    p95_basis_bps: quantile(0.95),
+    p99_basis_bps: quantile(0.99),
+  };
+}
+
+function csvCell(value: string | number) {
+  const text = String(value);
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
 export default function Home() {
   const [page, setPage] = useState("Overview"),
     [overview, setOverview] = useState<Overview | null>(null),
@@ -200,7 +248,94 @@ export default function Home() {
     [events, setEvents] = useState<EventData | null>(null),
     [eventThreshold, setEventThreshold] = useState("50"),
     [selectedEventId, setSelectedEventId] = useState(""),
-    [statistics, setStatistics] = useState<StatsData | null>(null);
+    [startDate, setStartDate] = useState(""),
+    [endDate, setEndDate] = useState(""),
+    [asOf, setAsOf] = useState(""),
+    [venueFilter, setVenueFilter] = useState(""),
+    [quoteFilter, setQuoteFilter] = useState(""),
+    [paletteOpen, setPaletteOpen] = useState(false),
+    [paletteQuery, setPaletteQuery] = useState(""),
+    [paletteIndex, setPaletteIndex] = useState(0),
+    [urlReady, setUrlReady] = useState(false),
+    [copyStatus, setCopyStatus] = useState("");
+  const paletteInputRef = useRef<HTMLInputElement>(null);
+  const basisChartRef = useRef<ReactECharts | null>(null);
+  const pageNames = useMemo<Set<string>>(
+    () => new Set(nav.flatMap((group) => group.items.map(([label]) => label))),
+    [],
+  );
+  useEffect(() => {
+    const restoreFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const requestedPage = params.get("page");
+      setPage(requestedPage && pageNames.has(requestedPage) ? requestedPage : "Overview");
+      setSelected(params.get("pair") ?? "");
+      setStartDate(params.get("from") ?? "");
+      setEndDate(params.get("to") ?? "");
+      setAsOf(params.get("asof") ?? "");
+      setVenueFilter(params.get("venue") ?? "");
+      setQuoteFilter(params.get("quote") ?? "");
+      setQuery(params.get("q") ?? "");
+      const requestedUnit = params.get("unit");
+      setUnit(requestedUnit === "bps" || requestedUnit === "%" || requestedUnit === "absolute" ? requestedUnit : "bps");
+      setEventThreshold(params.get("threshold") ?? "50");
+      setUrlReady(true);
+    };
+    restoreFromUrl();
+    window.addEventListener("popstate", restoreFromUrl);
+    return () => window.removeEventListener("popstate", restoreFromUrl);
+  }, [pageNames]);
+  useEffect(() => {
+    if (!urlReady) return;
+    const params = new URLSearchParams();
+    if (page !== "Overview") params.set("page", page);
+    if (selected) params.set("pair", selected);
+    if (startDate) params.set("from", startDate);
+    if (endDate) params.set("to", endDate);
+    if (asOf) params.set("asof", asOf);
+    if (venueFilter) params.set("venue", venueFilter);
+    if (quoteFilter) params.set("quote", quoteFilter);
+    if (query) params.set("q", query);
+    if (unit !== "bps") params.set("unit", unit);
+    if (eventThreshold !== "50") params.set("threshold", eventThreshold);
+    const search = params.toString();
+    const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [urlReady, page, selected, startDate, endDate, asOf, venueFilter, quoteFilter, query, unit, eventThreshold]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const editing = !!target?.closest("input,select,textarea,[contenteditable='true']");
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (event.key === "Escape" && paletteOpen) {
+        setPaletteOpen(false);
+        return;
+      }
+      if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        setPaletteOpen(true);
+      } else if (event.key === "?") {
+        event.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [paletteOpen]);
+  useEffect(() => {
+    if (paletteOpen) {
+      setPaletteQuery("");
+      setPaletteIndex(0);
+      requestAnimationFrame(() => paletteInputRef.current?.focus());
+    }
+  }, [paletteOpen]);
   useEffect(() => {
     fetch(`${api}/api/v1/overview`)
       .then((r) => r.json())
@@ -220,13 +355,51 @@ export default function Home() {
       .catch(() => {});
   }, []);
   const rows = overview?.series ?? [];
-  const active = selected || rows[rows.length - 1]?.pair_id || "";
-  const activeRows = useMemo(
-    () => rows.filter((x) => !active || x.pair_id === active),
-    [rows, active],
+  const firstDate = rows[0]?.minute.slice(0, 10) ?? "";
+  const lastDate = rows.at(-1)?.minute.slice(0, 10) ?? "";
+  const latestTimestamp = overview?.as_of ?? rows.at(-1)?.minute ?? "";
+  const effectiveStart = startDate || firstDate;
+  const effectiveEnd = endDate || lastDate;
+  const effectiveAsOf = asOf || latestTimestamp.slice(0, 16);
+  const dateRangeValid = !effectiveStart || !effectiveEnd || effectiveStart <= effectiveEnd;
+  const asOfMillis = effectiveAsOf ? Date.parse(`${effectiveAsOf}:00Z`) : Number.POSITIVE_INFINITY;
+  const filteredPairs = useMemo(
+    () => pairs.filter((pair) => (!venueFilter || pair.venue === venueFilter) && (!quoteFilter || pair.quote === quoteFilter)),
+    [pairs, venueFilter, quoteFilter],
   );
+  const visiblePairIds = useMemo(() => new Set(filteredPairs.map((pair) => pair.id)), [filteredPairs]);
+  const filteredRows = useMemo(() => {
+    if (!dateRangeValid || !Number.isFinite(asOfMillis) && effectiveAsOf) return [];
+    const from = effectiveStart ? Date.parse(`${effectiveStart}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
+    const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
+    const cutoff = effectiveAsOf ? asOfMillis : Number.POSITIVE_INFINITY;
+    return rows.filter((row) => {
+      const minute = Date.parse(row.minute);
+      return visiblePairIds.has(row.pair_id) && (!selected || row.pair_id === selected) && minute >= from && minute <= through && minute <= cutoff;
+    });
+  }, [rows, visiblePairIds, selected, effectiveStart, effectiveEnd, effectiveAsOf, asOfMillis, dateRangeValid]);
   useEffect(() => {
-    if (page !== "Volume Intelligence" || !active) return;
+    if (selected && pairs.length && !filteredPairs.some((pair) => pair.id === selected)) setSelected("");
+  }, [selected, pairs, filteredPairs]);
+  const active = selected || filteredRows.at(-1)?.pair_id || "";
+  const activeRows = useMemo(
+    () => filteredRows.filter((x) => !active || x.pair_id === active),
+    [filteredRows, active],
+  );
+  const activeFilterCount = Number(!!selected) + Number(!!startDate) + Number(!!endDate) + Number(!!asOf) + Number(!!venueFilter) + Number(!!quoteFilter) + Number(!!query);
+  const filteredPairCount = new Set(filteredRows.map((row) => row.pair_id)).size;
+  const meanSignedBps = filteredRows.length
+    ? filteredRows.reduce((sum, row) => sum + row.basis_bps, 0) / filteredRows.length
+    : 0;
+  const meanAbsoluteBps = filteredRows.length
+    ? filteredRows.reduce((sum, row) => sum + Math.abs(row.basis_bps), 0) / filteredRows.length
+    : 0;
+  useEffect(() => {
+    if (page !== "Volume Intelligence") return;
+    if (!active) {
+      setVolume({ available: false, reason: "No instrument pairs match the current filters." });
+      return;
+    }
     let current = true;
     setVolume(null);
     fetch(`${api}/api/v1/pairs/${encodeURIComponent(active)}/volume?limit=5000`)
@@ -264,26 +437,6 @@ export default function Home() {
       current = false;
     };
   }, [page, eventThreshold]);
-  useEffect(() => {
-    if (page !== "Statistical Lab" || !active) return;
-    let current = true;
-    setStatistics(null);
-    fetch(`${api}/api/v1/pairs/${encodeURIComponent(active)}/statistics`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (current) setStatistics(d);
-      })
-      .catch(() => {
-        if (current)
-          setStatistics({
-            available: false,
-            reason: "Statistics API unavailable.",
-          });
-      });
-    return () => {
-      current = false;
-    };
-  }, [page, active]);
   const formatBasis = (o: Obs) =>
     unit === "bps" ? o.basis_bps : unit === "%" ? o.basis_bps / 100 : o.basis;
   const basisOption = {
@@ -395,6 +548,12 @@ export default function Home() {
     ],
   };
   const fillRows = volume?.items ?? [];
+  const visibleFillRows = fillRows.filter((row) => {
+    const at = Date.parse(row.minute);
+    const from = effectiveStart ? Date.parse(`${effectiveStart}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
+    const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
+    return dateRangeValid && at >= from && at <= through && at <= asOfMillis;
+  });
   const volumeOption = {
     useUTC: true,
     backgroundColor: "transparent",
@@ -426,17 +585,17 @@ export default function Home() {
         name: "Spot crossed fills",
         type: "bar",
         itemStyle: { color: "#60a5fa" },
-        data: fillRows.map((o) => [o.minute, o.spot_base_quantity]),
+        data: visibleFillRows.map((o) => [o.minute, o.spot_base_quantity]),
       },
       {
         name: "Perpetual crossed fills",
         type: "bar",
         itemStyle: { color: "#f5b942" },
-        data: fillRows.map((o) => [o.minute, o.perp_base_quantity]),
+        data: visibleFillRows.map((o) => [o.minute, o.perp_base_quantity]),
       },
     ],
   };
-  const visiblePairs = pairs.filter((p) =>
+  const visiblePairs = filteredPairs.filter((p) =>
     `${p.asset} ${p.spot} ${p.perp}`
       .toLowerCase()
       .includes(query.toLowerCase()),
@@ -521,11 +680,24 @@ export default function Home() {
       },
     ],
   };
-  const selectedEvent = events?.items?.find((e) => e.id === selectedEventId);
+  const visibleEvents = (events?.items ?? []).filter((event) => {
+    const start = Date.parse(event.start);
+    const end = Date.parse(event.end);
+    const from = effectiveStart ? Date.parse(`${effectiveStart}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
+    const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
+    return visiblePairIds.has(event.pair_id)
+      && (!selected || event.pair_id === selected)
+      && dateRangeValid
+      && start <= through
+      && end >= from
+      && Date.parse(event.end) <= asOfMillis;
+  });
+  const selectedEvent = visibleEvents.find((e) => e.id === selectedEventId);
+  const localStatistics = summarizeRows(activeRows, active);
   const eventStart = selectedEvent ? Date.parse(selectedEvent.start) : 0,
     eventEnd = selectedEvent ? Date.parse(selectedEvent.end) : 0;
   const eventContext = selectedEvent
-    ? rows.filter(
+    ? filteredRows.filter(
         (o) =>
           o.pair_id === selectedEvent.pair_id &&
           Date.parse(o.minute) >= eventStart - 30 * 60_000 &&
@@ -606,6 +778,70 @@ export default function Home() {
     Methodology:
       "Definitions, alignment rules, and limitations used in every comparison.",
     Settings: "Configure research defaults and presentation preferences.",
+  };
+  const exportCsv = () => {
+    const pairById = new Map(pairs.map((pair) => [pair.id, pair]));
+    const header = ["minute_utc", "pair_id", "asset", "spot_market", "perpetual_market", "venue", "quote", "spot_close", "perpetual_close", "basis", "basis_bps"];
+    const lines = [header, ...filteredRows.map((row) => {
+      const pair = pairById.get(row.pair_id);
+      return [row.minute, row.pair_id, row.asset, row.spot_coin, row.perp_coin, row.venue, pair?.quote ?? "", row.spot, row.perp, row.basis, row.basis_bps];
+    })].map((line) => line.map(csvCell).join(","));
+    const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+    const href = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = `basis-observations-${effectiveStart || "start"}-${effectiveEnd || "end"}.csv`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  };
+  const exportChartPng = () => {
+    const chart = basisChartRef.current?.getEchartsInstance();
+    if (!chart) return;
+    const anchor = document.createElement("a");
+    anchor.href = chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: light ? "#ffffff" : "#101721" });
+    anchor.download = `basis-${active || "market"}.png`;
+    anchor.click();
+  };
+  const copyShareableUrl = async () => {
+    const shareUrl = window.location.href;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyStatus("Share link copied");
+    } catch {
+      window.prompt("Copy this shareable URL", shareUrl);
+      setCopyStatus("Share URL ready to copy");
+    }
+    window.setTimeout(() => setCopyStatus(""), 2500);
+  };
+  const resetGlobalFilters = () => {
+    setPage("Overview");
+    setSelected("");
+    setStartDate("");
+    setEndDate("");
+    setAsOf("");
+    setVenueFilter("");
+    setQuoteFilter("");
+    setQuery("");
+    setUnit("bps");
+    setEventThreshold("50");
+  };
+  const commandItems = [
+    ...nav.flatMap((group) => group.items.map(([label]) => ({
+      label: `Go to ${label}`,
+      run: () => setPage(label),
+    }))),
+    { label: "Export filtered dataset as CSV", run: exportCsv },
+    ...(page === "Overview" || page === "Basis Terminal" ? [{ label: "Export basis chart as PNG", run: exportChartPng }] : []),
+    { label: "Copy shareable URL", run: copyShareableUrl },
+    { label: "Reset analytical filters", run: resetGlobalFilters },
+    { label: "Toggle light and dark theme", run: () => setLight((value) => !value) },
+  ];
+  const matchingCommands = commandItems.filter((item) => item.label.toLowerCase().includes(paletteQuery.toLowerCase()));
+  const runCommand = (index: number) => {
+    const command = matchingCommands[index];
+    if (!command) return;
+    command.run();
+    setPaletteOpen(false);
   };
   return (
     <main className={light ? "shell light" : "shell"}>
@@ -698,22 +934,43 @@ export default function Home() {
             <span className="crumbSep">/</span>
             <b>{page}</b>
           </div>
+          <div className="globalFilters" role="group" aria-label="Global analysis filters">
+            <label className="globalControl">
+              <span>From · UTC</span>
+              <input aria-label="Start date in UTC" type="date" value={effectiveStart} onChange={(event) => setStartDate(event.target.value)} />
+            </label>
+            <label className="globalControl">
+              <span>To · UTC</span>
+              <input aria-label="End date in UTC" type="date" value={effectiveEnd} onChange={(event) => setEndDate(event.target.value)} />
+            </label>
+            <label className="globalControl asOfControl">
+              <span>As of · UTC</span>
+              <input aria-label="Historical as-of time in UTC" type="datetime-local" step={60} value={effectiveAsOf} onChange={(event) => setAsOf(event.target.value)} />
+            </label>
+            <label className="globalControl selectControl">
+              <span>Venue</span>
+              <select aria-label="Filter by perpetual venue" value={venueFilter} onChange={(event) => setVenueFilter(event.target.value)}>
+                <option value="">All</option>
+                {[...new Set(pairs.map((pair) => pair.venue))].sort().map((venue) => <option key={venue} value={venue}>{venue}</option>)}
+              </select>
+            </label>
+            <label className="globalControl selectControl">
+              <span>Quote</span>
+              <select aria-label="Filter by quote currency" value={quoteFilter} onChange={(event) => setQuoteFilter(event.target.value)}>
+                <option value="">All</option>
+                {[...new Set(pairs.map((pair) => pair.quote))].sort().map((quote) => <option key={quote} value={quote}>{quote}</option>)}
+              </select>
+            </label>
+            <button className="globalReset" onClick={resetGlobalFilters} title="Reset global analysis filters">Reset</button>
+          </div>
           <div className="topActions">
-            <div className="asof">
-              <span className="statusDot" />
-              HISTORICAL DATA{" "}
-              <span className="asofTime">
-                {overview?.as_of
-                  ? new Date(overview.as_of).toLocaleString()
-                  : "SNAPSHOT"}
-              </span>
-            </div>
             <button
               className="searchBtn"
-              onClick={() => document.getElementById("global-search")?.focus()}
+              onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
             >
               <Search size={15} />
-              <span>Search markets</span>
+              <span>Commands</span>
               <kbd>⌘ K</kbd>
             </button>
             <button
@@ -737,9 +994,17 @@ export default function Home() {
               </p>
             </div>
             <div className="pageControls">
-              <span className="selectWrap">
-                <Clock3 size={13} /> Starter window · 7 UTC days
-              </span>
+              <button className="button secondary" onClick={exportCsv} disabled={!filteredRows.length}>
+                <Download size={15} /> Export CSV
+              </button>
+              {(page === "Overview" || page === "Basis Terminal") && (
+                <button className="button secondary" onClick={exportChartPng}>
+                  <Download size={15} /> Chart PNG
+                </button>
+              )}
+              <button className="button secondary" onClick={copyShareableUrl}>
+                Copy link
+              </button>
               <button
                 className="button secondary"
                 onClick={() =>
@@ -754,6 +1019,9 @@ export default function Home() {
               </button>
             </div>
           </div>
+      <div className="filterStatus" aria-live="polite">
+            {copyStatus || (!dateRangeValid ? "Start date must be on or before end date." : `${filteredRows.length.toLocaleString()} observations · ${[...new Set(filteredRows.map((row) => row.pair_id))].length} pairs in this view`)}
+          </div>
           {page === "Overview" || page === "Basis Terminal" ? (
             <>
               <div className="filterbar">
@@ -767,20 +1035,16 @@ export default function Home() {
                     aria-label="Select matched instrument pair"
                   >
                     <option value="">Select matched pair</option>
-                    {[...new Set(rows.map((r) => r.pair_id))].map((id) => (
-                      <option key={id} value={id}>
-                        {rows.find((r) => r.pair_id === id)?.asset} ·{" "}
-                        {rows.find((r) => r.pair_id === id)?.spot_coin} /{" "}
-                        {rows.find((r) => r.pair_id === id)?.perp_coin}
-                      </option>
+                    {filteredPairs.filter((pair) => rows.some((row) => row.pair_id === pair.id)).map((pair) => (
+                      <option key={pair.id} value={pair.id}>{pair.asset} · {pair.spot} / {pair.perp}</option>
                     ))}
                   </select>
                   <ChevronDown size={15} />
                 </div>
                 <div className="filterDivider" />
-                <button className="filterButton">
+                <button className="filterButton" onClick={resetGlobalFilters} aria-label="Reset global filters">
                   <SlidersHorizontal size={15} /> Filters{" "}
-                  <span className="filterCount">0</span>
+                  <span className="filterCount">{activeFilterCount}</span>
                 </button>
                 <div className="filterSpacer" />
                 <span className="coverageHint">
@@ -832,28 +1096,28 @@ export default function Home() {
                   <div className="kpiGrid">
                     <Kpi
                       label="Observed pair candidates"
-                      value={String(overview.pairs)}
+                      value={String(filteredPairCount)}
                       detail="Metadata mapping · overlapping candles"
                       icon={<ShieldCheck size={16} />}
                     />
                     <Kpi
                       label="Mean signed basis"
-                      value={`${overview.mean_signed_bps! >= 0 ? "+" : ""}${fmt(overview.mean_signed_bps!)}`}
+                      value={`${meanSignedBps >= 0 ? "+" : ""}${fmt(meanSignedBps)}`}
                       suffix="bps"
                       detail="Across accepted candidate observations"
                       icon={<Activity size={16} />}
-                      positive={overview.mean_signed_bps! >= 0}
+                      positive={meanSignedBps >= 0}
                     />
                     <Kpi
                       label="Mean absolute basis"
-                      value={fmt(overview.mean_absolute_bps!)}
+                      value={fmt(meanAbsoluteBps)}
                       suffix="bps"
                       detail="Magnitude, regardless of direction"
                       icon={<Gauge size={16} />}
                     />
                     <Kpi
                       label="Observations"
-                      value={overview.observations.toLocaleString()}
+                      value={filteredRows.length.toLocaleString()}
                       detail="Completed one-minute candles"
                       icon={<Database size={16} />}
                     />
@@ -927,6 +1191,7 @@ export default function Home() {
                         </span>
                       </div>
                       <ReactECharts
+                        ref={basisChartRef}
                         option={basisOption}
                         style={{ height: 280 }}
                         notMerge
@@ -1106,16 +1371,13 @@ export default function Home() {
                 </>
               ) : (
                 <Unavailable
-                  reason={
-                    overview?.reason ??
-                    "Processed analytical data is not available."
-                  }
+                  reason={overview?.available ? "No observations match the selected filters." : overview?.reason ?? "Processed analytical data is not available."}
                 />
               )}
             </>
           ) : page === "Statistical Lab" ? (
             <>
-              {statistics === null ? (
+              {overview === null ? (
                 <div className="emptyState">
                   <div className="emptyIcon">
                     <BarChart3 size={23} />
@@ -1126,7 +1388,7 @@ export default function Home() {
                     selected pair.
                   </p>
                 </div>
-              ) : statistics.available && statistics.statistics ? (
+              ) : localStatistics ? (
                 <>
                   <div className="filterbar">
                     <div className="pairSelect">
@@ -1139,12 +1401,8 @@ export default function Home() {
                         aria-label="Select pair for statistical analysis"
                       >
                         <option value="">Select mapped pair</option>
-                        {[...new Set(rows.map((r) => r.pair_id))].map((id) => (
-                          <option key={id} value={id}>
-                            {rows.find((r) => r.pair_id === id)?.asset} ·{" "}
-                            {rows.find((r) => r.pair_id === id)?.spot_coin} /{" "}
-                            {rows.find((r) => r.pair_id === id)?.perp_coin}
-                          </option>
+                        {filteredPairs.filter((pair) => rows.some((row) => row.pair_id === pair.id)).map((pair) => (
+                          <option key={pair.id} value={pair.id}>{pair.asset} · {pair.spot} / {pair.perp}</option>
                         ))}
                       </select>
                       <ChevronDown size={15} />
@@ -1157,27 +1415,27 @@ export default function Home() {
                   <div className="kpiGrid">
                     <Kpi
                       label="Observed intervals"
-                      value={statistics.statistics.observations.toLocaleString()}
+                      value={localStatistics.observations.toLocaleString()}
                       detail="Pair-specific valid basis observations"
                       icon={<Database size={16} />}
                     />
                     <Kpi
                       label="Mean / median"
-                      value={`${fmt(statistics.statistics.mean_basis_bps)} / ${fmt(statistics.statistics.median_basis_bps)}`}
+                      value={`${fmt(localStatistics.mean_basis_bps)} / ${fmt(localStatistics.median_basis_bps)}`}
                       suffix="bps"
                       detail="Signed population moments"
                       icon={<Activity size={16} />}
                     />
                     <Kpi
                       label="Mean absolute basis"
-                      value={fmt(statistics.statistics.mean_absolute_basis_bps)}
+                      value={fmt(localStatistics.mean_absolute_basis_bps)}
                       suffix="bps"
                       detail="Average divergence magnitude"
                       icon={<Gauge size={16} />}
                     />
                     <Kpi
                       label="Population volatility"
-                      value={fmt(statistics.statistics.stddev_basis_bps)}
+                      value={fmt(localStatistics.stddev_basis_bps)}
                       suffix="bps"
                       detail="Standard deviation over observed rows"
                       icon={<BarChart3 size={16} />}
@@ -1200,7 +1458,7 @@ export default function Home() {
                         Zero is the premium/discount boundary · missing
                         intervals are not imputed
                       </span>
-                      <span className="footRight">{statistics.method}</span>
+                      <span className="footRight">Filtered observed synchronized candle closes</span>
                     </div>
                   </section>
                   <section className="panel directoryPanel">
@@ -1227,22 +1485,22 @@ export default function Home() {
                         </thead>
                         <tbody>
                           <tr>
-                            <td>{fmt(statistics.statistics.min_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p10_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p25_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p50_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p75_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p90_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.p99_basis_bps)}</td>
-                            <td>{fmt(statistics.statistics.max_basis_bps)}</td>
+                            <td>{fmt(localStatistics.min_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p10_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p25_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p50_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p75_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p90_basis_bps)}</td>
+                            <td>{fmt(localStatistics.p99_basis_bps)}</td>
+                            <td>{fmt(localStatistics.max_basis_bps)}</td>
                             <td>
-                              {fmt(statistics.statistics.premium_percent)}%
+                              {fmt(localStatistics.premium_percent)}%
                             </td>
                             <td>
-                              {fmt(statistics.statistics.discount_percent)}%
+                              {fmt(localStatistics.discount_percent)}%
                             </td>
                             <td>
-                              {statistics.statistics.zero_crossings.toLocaleString()}
+                              {localStatistics.zero_crossings.toLocaleString()}
                             </td>
                           </tr>
                         </tbody>
@@ -1257,7 +1515,6 @@ export default function Home() {
               ) : (
                 <Unavailable
                   reason={
-                    statistics.reason ??
                     "No descriptive statistics are available for this pair."
                   }
                   title="Statistics unavailable"
@@ -1313,14 +1570,14 @@ export default function Home() {
                   <div className="kpiGrid">
                     <Kpi
                       label="Qualifying episodes"
-                      value={String(events.items?.length ?? 0)}
+                      value={String(visibleEvents.length ?? 0)}
                       detail={`Absolute basis ≥ ${events.threshold_bps} bps for ≥ 10 minutes`}
                       icon={<Activity size={16} />}
                     />
                     <Kpi
                       label="Premium episodes"
                       value={String(
-                        events.items?.filter(
+                        visibleEvents.filter(
                           (e) => e.classification === "premium",
                         ).length ?? 0,
                       )}
@@ -1331,7 +1588,7 @@ export default function Home() {
                     <Kpi
                       label="Discount episodes"
                       value={String(
-                        events.items?.filter(
+                        visibleEvents.filter(
                           (e) => e.classification === "discount",
                         ).length ?? 0,
                       )}
@@ -1342,7 +1599,7 @@ export default function Home() {
                     <Kpi
                       label="Right-censored"
                       value={String(
-                        events.items?.filter((e) => e.right_censored).length ??
+                        visibleEvents.filter((e) => e.right_censored).length ??
                           0,
                       )}
                       detail="Episode reached final observed pair candle"
@@ -1373,8 +1630,8 @@ export default function Home() {
                           </tr>
                         </thead>
                         <tbody>
-                          {events.items?.length ? (
-                            events.items.map((e) => (
+                          {visibleEvents.length ? (
+                            visibleEvents.map((e) => (
                               <tr key={e.id}>
                                 <td>
                                   <button
@@ -1420,9 +1677,7 @@ export default function Home() {
                           ) : (
                             <tr>
                               <td colSpan={8} className="emptyRow">
-                                No episodes exceed this threshold for at least
-                                10 minutes in the available starter
-                                observations.
+                                No episodes match the current filters and threshold.
                               </td>
                             </tr>
                           )}
@@ -1490,12 +1745,8 @@ export default function Home() {
                     aria-label="Select instrument pair for volume analysis"
                   >
                     <option value="">Select matched pair</option>
-                    {[...new Set(rows.map((r) => r.pair_id))].map((id) => (
-                      <option key={id} value={id}>
-                        {rows.find((r) => r.pair_id === id)?.asset} ·{" "}
-                        {rows.find((r) => r.pair_id === id)?.spot_coin} /{" "}
-                        {rows.find((r) => r.pair_id === id)?.perp_coin}
-                      </option>
+                    {filteredPairs.filter((pair) => rows.some((row) => row.pair_id === pair.id)).map((pair) => (
+                      <option key={pair.id} value={pair.id}>{pair.asset} · {pair.spot} / {pair.perp}</option>
                     ))}
                   </select>
                   <ChevronDown size={15} />
@@ -1521,13 +1772,13 @@ export default function Home() {
                   <div className="kpiGrid">
                     <Kpi
                       label="Matched fill minutes"
-                      value={(volume.total ?? fillRows.length).toLocaleString()}
-                      detail={`Latest ${fillRows.length.toLocaleString()} minutes returned · API limit 5,000`}
+                      value={visibleFillRows.length.toLocaleString()}
+                      detail={`Filtered minutes from the latest ${fillRows.length.toLocaleString()} returned · API limit 5,000`}
                       icon={<Database size={16} />}
                     />
                     <Kpi
                       label="Spot executions"
-                      value={fillRows
+                      value={visibleFillRows
                         .reduce((a, r) => a + r.spot_execution_count, 0)
                         .toLocaleString()}
                       detail="crossed=true; exceptional directions excluded"
@@ -1535,7 +1786,7 @@ export default function Home() {
                     />
                     <Kpi
                       label="Perpetual executions"
-                      value={fillRows
+                      value={visibleFillRows
                         .reduce((a, r) => a + r.perp_execution_count, 0)
                         .toLocaleString()}
                       detail="crossed=true; exceptional directions excluded"
@@ -1544,7 +1795,7 @@ export default function Home() {
                     <Kpi
                       label="Combined quote notional"
                       value={fmt(
-                        fillRows.reduce(
+                        visibleFillRows.reduce(
                           (a, r) =>
                             a +
                             r.spot_quote_notional_usdc +
@@ -1600,7 +1851,7 @@ export default function Home() {
                           </tr>
                         </thead>
                         <tbody>
-                          {fillRows
+                          {visibleFillRows
                             .slice(-100)
                             .reverse()
                             .map((r, i) => (
@@ -1783,6 +2034,45 @@ export default function Home() {
           </footer>
         </div>
       </div>
+      {paletteOpen && (
+        <div className="commandScrim" onMouseDown={() => setPaletteOpen(false)}>
+          <section
+            className="commandDialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="command-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <h2 id="command-title" className="srOnly">Command palette</h2>
+            <div className="commandSearch">
+              <Search size={18} />
+              <input
+                ref={paletteInputRef}
+                value={paletteQuery}
+                onChange={(event) => { setPaletteQuery(event.target.value); setPaletteIndex(0); }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown") { event.preventDefault(); setPaletteIndex((index) => matchingCommands.length ? (index + 1) % matchingCommands.length : 0); }
+                  if (event.key === "ArrowUp") { event.preventDefault(); setPaletteIndex((index) => matchingCommands.length ? (index - 1 + matchingCommands.length) % matchingCommands.length : 0); }
+                  if (event.key === "Enter") { event.preventDefault(); runCommand(paletteIndex); }
+                }}
+                placeholder="Search pages and actions…"
+                aria-label="Search commands"
+                aria-controls="command-results"
+                aria-activedescendant={matchingCommands[paletteIndex] ? `command-${paletteIndex}` : undefined}
+              />
+              <button onClick={() => setPaletteOpen(false)} aria-label="Close command palette">Esc</button>
+            </div>
+            <ul id="command-results" className="commandResults" role="listbox" aria-label="Commands">
+              {matchingCommands.length ? matchingCommands.map((item, index) => (
+                <li id={`command-${index}`} role="option" aria-selected={paletteIndex === index} key={item.label}>
+                  <button onMouseEnter={() => setPaletteIndex(index)} onClick={() => runCommand(index)}>{item.label}</button>
+                </li>
+              )) : <li className="commandEmpty">No matching pages or actions</li>}
+            </ul>
+            <div className="commandHint">↑ ↓ Navigate <span>↵ Run</span> <span>Esc Close</span></div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
