@@ -67,6 +67,20 @@ type FillDataset struct {
 	Method       string              `json:"method"`
 	Observations []VolumeObservation `json:"observations"`
 }
+type IngestionManifestEntry struct {
+	Dataset          string `json:"dataset"`
+	SourceFile       string `json:"source_file"`
+	PartitionDate    string `json:"partition_date"`
+	Venue            string `json:"venue"`
+	RetrievedAt      string `json:"retrieved_at"`
+	SHA256           string `json:"sha256"`
+	SourceSHA256     string `json:"source_sha256"`
+	Bytes            int64  `json:"bytes"`
+	RowCount         int64  `json:"row_count"`
+	SourceRevision   string `json:"source_revision"`
+	DownloadStatus   string `json:"download_status"`
+	ProcessingStatus string `json:"processing_status"`
+}
 
 func load() Dataset {
 	b, err := os.ReadFile(env("BASIS_DATA_FILE", "../../data/processed/basis.json"))
@@ -102,6 +116,90 @@ func loadFills() (FillDataset, bool) {
 		return FillDataset{}, false
 	}
 	return d, true
+}
+func loadManifest() []IngestionManifestEntry {
+	b, err := os.ReadFile(env("INGESTION_MANIFEST_FILE", "../../data/metadata/ingestion_manifest.json"))
+	if err != nil {
+		return []IngestionManifestEntry{}
+	}
+	var entries []IngestionManifestEntry
+	if json.Unmarshal(b, &entries) != nil {
+		return []IngestionManifestEntry{}
+	}
+	return entries
+}
+func loadQualityFile(path string) map[string]any {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]any{}
+	}
+	var value map[string]any
+	if json.Unmarshal(b, &value) != nil {
+		return map[string]any{}
+	}
+	return value
+}
+func partitionCoverage(d Dataset, manifest []IngestionManifestEntry) []map[string]any {
+	if len(d.Observations) == 0 {
+		return []map[string]any{}
+	}
+	first, last := "", ""
+	for _, row := range d.Observations {
+		if len(row.Minute) < len("2006-01-02") {
+			continue
+		}
+		day := row.Minute[:10]
+		if first == "" {
+			first, last = day, day
+			continue
+		}
+		if day < first {
+			first = day
+		}
+		if day > last {
+			last = day
+		}
+	}
+	if first == "" {
+		return []map[string]any{}
+	}
+	start, e1 := time.Parse("2006-01-02", first)
+	end, e2 := time.Parse("2006-01-02", last)
+	if e1 != nil || e2 != nil || end.Before(start) {
+		return []map[string]any{}
+	}
+	expectedDates := map[string]bool{}
+	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
+		expectedDates[day.Format("2006-01-02")] = true
+	}
+	out := []map[string]any{}
+	for _, dataset := range []string{"candles_1m", "fills_spot", "fills_perp"} {
+		available := map[string]bool{}
+		staleDates := map[string]bool{}
+		var bytes int64
+		for _, entry := range manifest {
+			if entry.Dataset != dataset || !expectedDates[entry.PartitionDate] {
+				continue
+			}
+			available[entry.PartitionDate] = true
+			bytes += entry.Bytes
+			if entry.ProcessingStatus != "processed" || entry.SourceRevision != "" && entry.SourceRevision != d.Revision {
+				staleDates[entry.PartitionDate] = true
+			}
+		}
+		stale := len(staleDates)
+		missing := len(expectedDates) - len(available)
+		missingPct := 0.0
+		if len(expectedDates) > 0 {
+			missingPct = float64(missing) / float64(len(expectedDates)) * 100
+		}
+		stalePct := 0.0
+		if len(available) > 0 {
+			stalePct = float64(stale) / float64(len(available)) * 100
+		}
+		out = append(out, map[string]any{"dataset": dataset, "expected_partitions": len(expectedDates), "available_partitions": len(available), "missing_partitions": missing, "missing_percent": missingPct, "stale_partitions": stale, "stale_percent": stalePct, "compressed_bytes": bytes})
+	}
+	return out
 }
 func jsonHandler(w http.ResponseWriter, r *http.Request, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -168,7 +266,9 @@ func main() {
 		} else {
 			missing = append(missing, "fills_spot", "fills_perp")
 		}
-		jsonHandler(w, r, map[string]any{"available": len(d.Observations) > 0, "revision": d.Revision, "as_of": d.AsOf, "observations": len(d.Observations), "pairs": len(d.Pairs), "method": "Synchronized completed 1-minute candle closes", "loaded_datasets": loaded, "not_ingested_datasets": missing, "excluded_asset_classes": []string{"outcome"}, "mapping_limitation": "Current metadata snapshots do not establish historical mapping validity."})
+		manifest := loadManifest()
+		fillQuality := loadQualityFile(env("FILL_QUALITY_FILE", "../../data/metadata/fill-quality-report.json"))
+		jsonHandler(w, r, map[string]any{"available": len(d.Observations) > 0, "revision": d.Revision, "as_of": d.AsOf, "observations": len(d.Observations), "pairs": len(d.Pairs), "method": "Synchronized completed 1-minute candle closes", "loaded_datasets": loaded, "not_ingested_datasets": missing, "partition_coverage": partitionCoverage(d, manifest), "fill_to_candle_reconciliation": fillQuality["candle_reconciliation"], "excluded_asset_classes": []string{"outcome"}, "mapping_limitation": "Current metadata snapshots do not establish historical mapping validity."})
 	})
 	mux.Get("/api/v1/pairs/{id}/basis", func(w http.ResponseWriter, r *http.Request) {
 		id, err := url.PathUnescape(chi.URLParam(r, "id"))
@@ -323,7 +423,23 @@ func main() {
 			loaded = append(loaded, missing...)
 			missing = []string{}
 		}
-		jsonHandler(w, r, map[string]any{"sources": []any{map[string]any{"name": "Hydromancer Hyperliquid Reservoir", "license": "CC BY 4.0", "revision": "6b40203b4363771c26d4b1ecfda7dca92263e3d4", "available_datasets": []string{"candles_1m", "fills_spot", "fills_perp"}, "loaded_datasets": loaded, "not_ingested_datasets": missing, "snapshot": "2025-11-18 through 2026-11-17"}}})
+		manifest := loadManifest()
+		candleQuality := loadQualityFile(env("CANDLE_QUALITY_FILE", "../../data/metadata/quality-report.json"))
+		fillQuality := loadQualityFile(env("FILL_QUALITY_FILE", "../../data/metadata/fill-quality-report.json"))
+		snapshotStart, snapshotEnd := "", ""
+		for _, row := range load().Observations {
+			if len(row.Minute) < len("2006-01-02") {
+				continue
+			}
+			day := row.Minute[:10]
+			if snapshotStart == "" || day < snapshotStart {
+				snapshotStart = day
+			}
+			if day > snapshotEnd {
+				snapshotEnd = day
+			}
+		}
+		jsonHandler(w, r, map[string]any{"sources": []any{map[string]any{"name": "Hydromancer Hyperliquid Reservoir", "license": "CC BY 4.0", "revision": "6b40203b4363771c26d4b1ecfda7dca92263e3d4", "available_datasets": []string{"candles_1m", "fills_spot", "fills_perp"}, "loaded_datasets": loaded, "not_ingested_datasets": missing, "snapshot_start": snapshotStart, "snapshot_end": snapshotEnd, "manifest_entries": manifest, "quality_reports": map[string]any{"candles": candleQuality, "fills": fillQuality}}}})
 	})
 	mux.Get("/api/v1/exports/markets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")

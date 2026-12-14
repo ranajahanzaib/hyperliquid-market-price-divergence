@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MonitoringSystemPage } from "./monitoring-system";
 
 type Obs = {
   minute: string;
@@ -1964,6 +1965,8 @@ export default function Home() {
                 </table>
               </div>
             </div>
+          ) : ["Alert Rules", "Historical Alert Feed", "Watchlist", "Data Coverage", "Data Sources", "Settings"].includes(page) ? (
+            <MonitoringSystemPage page={page} pairs={pairs} />
           ) : page === "Methodology" ? (
             <div className="methodGrid">
               <article className="panel methodCard">
