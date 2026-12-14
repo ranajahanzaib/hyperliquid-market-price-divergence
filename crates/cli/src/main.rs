@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, bail};
 use basis_engine::{AnalyticsConfig, Output, build_analytics, build_observations};
 use chrono::Utc;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use data_quality::{build_candle_quality_report, build_fill_quality_report, write_json_atomic};
 use ingestion::{
-    Client, REPOSITORY, REVISION, date_partitions, discover_partitions, download_partition,
-    estimate, http_client, sha256,
+    Client, REPOSITORY, REVISION, available_dates, date_partitions, dates_between,
+    discover_partitions, download_partitions, estimate, http_client, sha256,
 };
 use instrument_registry::{Pair, eligible_starter_pairs, load_registry};
 use normalization::{completed_minute, fill_minute_bucket, parse_nonnegative, parse_positive};
@@ -33,28 +33,247 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Estimate,
+    Ingest {
+        #[arg(long, value_enum, default_value_t = Profile::Starter)]
+        profile: Profile,
+        #[arg(long)]
+        start_date: Option<String>,
+        #[arg(long)]
+        end_date: Option<String>,
+        #[arg(long, action = clap::ArgAction::Append)]
+        market: Vec<String>,
+        #[arg(long, action = clap::ArgAction::Append)]
+        venue: Vec<String>,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long)]
+        max_download_gb: Option<u64>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        estimate_only: bool,
+        #[arg(long)]
+        candles_only: bool,
+    },
     IngestStarter {
         #[arg(long)]
         candles_only: bool,
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
+enum Profile {
+    #[default]
+    Starter,
+    Standard,
+    Full,
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Estimate => estimate(),
         Command::IngestStarter { candles_only } => ingest_starter(candles_only),
+        Command::Ingest {
+            profile,
+            start_date,
+            end_date,
+            market,
+            venue,
+            concurrency,
+            max_download_gb,
+            yes,
+            estimate_only,
+            candles_only,
+        } => ingest_profile(
+            profile,
+            start_date,
+            end_date,
+            market,
+            venue,
+            concurrency,
+            max_download_gb,
+            yes,
+            estimate_only,
+            candles_only,
+        ),
     }
+}
+
+fn ingest_profile(
+    profile: Profile,
+    start: Option<String>,
+    end: Option<String>,
+    markets: Vec<String>,
+    venues: Vec<String>,
+    concurrency: usize,
+    max_download_gb: Option<u64>,
+    yes: bool,
+    estimate_only: bool,
+    candles_only: bool,
+) -> Result<()> {
+    if concurrency == 0 || concurrency > 32 {
+        bail!("--concurrency must be between 1 and 32");
+    }
+    let client = http_client()?;
+    let dates = match profile {
+        Profile::Starter => date_partitions()?,
+        Profile::Standard => dates_between(
+            start
+                .as_deref()
+                .context("standard profile requires --start-date")?,
+            end.as_deref()
+                .context("standard profile requires --end-date")?,
+        )?,
+        Profile::Full => {
+            let available = available_dates(&client)?;
+            let first = start.unwrap_or_else(|| available.first().cloned().unwrap_or_default());
+            let last = end.unwrap_or_else(|| available.last().cloned().unwrap_or_default());
+            let range = dates_between(&first, &last)?;
+            let known: std::collections::HashSet<_> = available.into_iter().collect();
+            if range.iter().any(|date| !known.contains(date)) {
+                bail!(
+                    "full profile date range includes partitions missing from the pinned revision"
+                );
+            }
+            range
+        }
+    };
+    let mut pairs = eligible_starter_pairs(load_registry("config/pairs.json")?)?;
+    if !markets.is_empty() {
+        pairs.retain(|pair| {
+            markets.iter().any(|market| {
+                [
+                    pair.id.as_str(),
+                    pair.asset.as_str(),
+                    pair.spot.as_str(),
+                    pair.perp.as_str(),
+                ]
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(market))
+            })
+        });
+    }
+    if !venues.is_empty()
+        && venues
+            .iter()
+            .any(|venue| !venue.eq_ignore_ascii_case("hyperliquid"))
+    {
+        bail!("the pinned source provides native Hyperliquid perpetual fills only");
+    }
+    if pairs.is_empty() {
+        bail!("no accepted instrument pairs match the requested filters");
+    }
+    let mut entries = discover_partitions(&client, "candles_1m", &dates)?;
+    if !candles_only {
+        entries.extend(discover_partitions(&client, "fills_spot", &dates)?);
+        entries.extend(discover_partitions(
+            &client,
+            "fills_perp/hyperliquid",
+            &dates,
+        )?);
+    }
+    if entries
+        .iter()
+        .any(|entry| entry.size.is_none() && !PathBuf::from("data/raw").join(&entry.path).exists())
+    {
+        bail!(
+            "source partition sizes are incomplete; refusing to enforce a storage limit from an uncertain estimate"
+        );
+    }
+    let bytes: u64 = entries
+        .iter()
+        .map(|entry| {
+            let path = PathBuf::from("data/raw").join(&entry.path);
+            if path.exists() {
+                0
+            } else {
+                entry.size.unwrap_or(0)
+            }
+        })
+        .sum();
+    let current_raw_bytes = directory_bytes(PathBuf::from("data/raw").as_path())?;
+    let projected_raw_bytes = current_raw_bytes.saturating_add(bytes);
+    println!(
+        "Estimate: {} partitions, {} MB remaining download, {} MB projected raw storage ({} UTC days)",
+        entries.len(),
+        bytes / 1_000_000,
+        projected_raw_bytes / 1_000_000,
+        dates.len()
+    );
+    if let Some(limit) = max_download_gb {
+        if projected_raw_bytes > limit.saturating_mul(1_000_000_000) {
+            bail!("projected raw storage exceeds --max-download-gb={limit}");
+        }
+    }
+    if profile == Profile::Full && max_download_gb.is_none() {
+        bail!("estimate shown; full profile requires --max-download-gb before execution");
+    }
+    if estimate_only {
+        return Ok(());
+    }
+    if profile == Profile::Full && !yes {
+        bail!("full profile requires explicit --yes");
+    }
+    ingest_range(candles_only, dates, pairs, concurrency)
+}
+
+fn directory_bytes(path: &std::path::Path) -> Result<u64> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    let mut total = 0u64;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        total = total.saturating_add(if metadata.is_dir() {
+            directory_bytes(&entry.path())?
+        } else {
+            metadata.len()
+        });
+    }
+    Ok(total)
 }
 
 fn ingest_starter(candles_only: bool) -> Result<()> {
     estimate()?;
     let dates = date_partitions()?;
     let pairs = eligible_starter_pairs(load_registry("config/pairs.json")?)?;
+    ingest_range(candles_only, dates, pairs, 4)
+}
+
+fn ingest_range(
+    candles_only: bool,
+    dates: Vec<String>,
+    pairs: Vec<Pair>,
+    concurrency: usize,
+) -> Result<()> {
     fs::create_dir_all("data/raw/candles_1m")?;
     fs::create_dir_all("data/metadata")?;
 
     let client = http_client()?;
     let candle_partitions = discover_partitions(&client, "candles_1m", &dates)?;
+    let candle_jobs: Vec<_> = candle_partitions
+        .iter()
+        .map(|entry| {
+            let url = format!(
+                "https://huggingface.co/datasets/{REPOSITORY}/resolve/{REVISION}/{}",
+                entry.path
+            );
+            let dest = PathBuf::from("data/raw").join(&entry.path);
+            (
+                url,
+                dest,
+                entry.size,
+                entry.lfs.as_ref().map(|lfs| lfs.oid.clone()),
+            )
+        })
+        .collect();
+    let candle_statuses = download_partitions(&client, &candle_jobs, concurrency)?;
+    let candle_status_by_path: HashMap<_, _> = candle_partitions
+        .iter()
+        .zip(candle_statuses)
+        .map(|(entry, status)| (entry.path.clone(), status))
+        .collect();
     let mut provenance = Vec::new();
     let mut paired = AlignedCandles::new();
     let mut total_source_rows = 0usize;
@@ -77,7 +296,9 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
         );
         let dest = PathBuf::from("data/raw").join(&source_path);
         let expected_sha = entry.lfs.as_ref().map(|v| v.oid.as_str());
-        let download_status = download_partition(&client, &url, &dest, entry.size, expected_sha)?;
+        let download_status = candle_status_by_path
+            .get(&source_path)
+            .context("download status missing")?;
         let checksum = sha256(&dest)?;
         let bytes = fs::metadata(&dest)?.len();
         let frame = ParquetReader::new(File::open(&dest)?)
@@ -177,6 +398,7 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
                 "duplicate_matched_legs": duplicate_legs_file
             }
         }));
+        write_json_atomic("data/metadata/ingestion_manifest.json", &provenance, true)?;
     }
 
     let (observations, actual_pairs) = build_observations(&paired, &pairs)?;
@@ -192,8 +414,14 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
             }),
         )
     } else {
-        let (result, manifests, quality) =
-            ingest_fill_partitions(&client, &dates, &actual_pairs, &paired)?;
+        let (result, manifests, quality) = ingest_fill_partitions(
+            &client,
+            &dates,
+            &actual_pairs,
+            &paired,
+            &provenance,
+            concurrency,
+        )?;
         write_json_atomic("data/processed/fills.json", &result, false)?;
         (Some(result), manifests, quality)
     };
@@ -235,7 +463,11 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
         duplicate_legs,
     );
     write_json_atomic("data/metadata/quality-report.json", &candle_quality, true)?;
-    write_json_atomic("data/metadata/fill-quality-report.json", &fill_quality, true)?;
+    write_json_atomic(
+        "data/metadata/fill-quality-report.json",
+        &fill_quality,
+        true,
+    )?;
 
     println!(
         "Published {obs_len} matched observations across {pairs_len} observed pairs. Output: data/processed/basis.json"
@@ -259,12 +491,37 @@ fn ingest_fill_partitions(
     dates: &[String],
     pairs: &[Pair],
     candles: &AlignedCandles,
+    candle_manifest: &[serde_json::Value],
+    concurrency: usize,
 ) -> Result<(FillOutput, Vec<serde_json::Value>, serde_json::Value)> {
     let spot_partitions = discover_partitions(client, "fills_spot", dates)?;
     let perp_partitions = discover_partitions(client, "fills_perp/hyperliquid", dates)?;
     let mut files = Vec::new();
     files.extend(spot_partitions.into_iter().map(|e| (e, true)));
     files.extend(perp_partitions.into_iter().map(|e| (e, false)));
+
+    let jobs: Vec<_> = files
+        .iter()
+        .map(|(entry, _)| {
+            let url = format!(
+                "https://huggingface.co/datasets/{REPOSITORY}/resolve/{REVISION}/{}",
+                entry.path
+            );
+            let dest = PathBuf::from("data/raw").join(&entry.path);
+            (
+                url,
+                dest,
+                entry.size,
+                entry.lfs.as_ref().map(|lfs| lfs.oid.clone()),
+            )
+        })
+        .collect();
+    let statuses = download_partitions(client, &jobs, concurrency)?;
+    let status_by_path: HashMap<_, _> = files
+        .iter()
+        .zip(statuses)
+        .map(|((entry, _), status)| (entry.path.clone(), status))
+        .collect();
 
     let mut aggregates = HashMap::<(String, String), FillPairMinute>::new();
     let mut manifest = Vec::new();
@@ -287,7 +544,9 @@ fn ingest_fill_partitions(
         );
         let dest = PathBuf::from("data/raw").join(&source_path);
         let expected_sha = entry.lfs.as_ref().map(|v| v.oid.as_str());
-        let download_status = download_partition(client, &url, &dest, entry.size, expected_sha)?;
+        let download_status = status_by_path
+            .get(&source_path)
+            .context("download status missing")?;
         let checksum = sha256(&dest)?;
         let bytes = fs::metadata(&dest)?.len();
         let mut metadata_reader = ParquetReader::new(File::open(&dest)?);
@@ -408,6 +667,12 @@ fn ingest_fill_partitions(
             "counting_convention": "crossed=true",
             "validation_errors": { "invalid_price_or_size": invalid_file }
         }));
+        let checkpoint: Vec<_> = candle_manifest
+            .iter()
+            .cloned()
+            .chain(manifest.iter().cloned())
+            .collect();
+        write_json_atomic("data/metadata/ingestion_manifest.json", &checkpoint, true)?;
     }
 
     let (observations, recon) = finalize_fill_observations(aggregates, pairs, candles)?;
