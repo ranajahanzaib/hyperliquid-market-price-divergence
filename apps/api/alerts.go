@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -85,6 +86,8 @@ func (s *alertStore) routes(r chi.Router) {
 	r.Delete("/api/v1/alerts/{id}", s.deleteRule)
 	r.Post("/api/v1/alerts/{id}/replay", s.replayRule)
 	r.Get("/api/v1/alert-replays/{id}", s.getReplay)
+	r.Get("/api/v1/alert-occurrences", s.listOccurrences)
+	r.Get("/api/v1/exports/alert-occurrences", s.exportOccurrences)
 	r.Get("/api/v1/watchlists", s.listWatchlists)
 	r.Get("/api/v1/watchlists/{id}", s.getWatchlist)
 	r.Post("/api/v1/watchlists", s.createWatchlist)
@@ -495,6 +498,80 @@ func (s *alertStore) getReplay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	alertJSON(w, 200, map[string]any{"id": run.ID, "rule_id": run.RuleID, "started_at": run.StartedAt, "completed_at": run.CompletedAt, "revision": run.Revision, "occurrence_count": run.Count, "status": run.Status, "items": items})
+}
+
+func (s *alertStore) listOccurrences(w http.ResponseWriter, r *http.Request) {
+	limit, err := boundedQueryInt(r, "limit", 100, 1, 500)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	offset, err := boundedQueryInt(r, "offset", 0, 0, 1_000_000)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	where := []string{}
+	args := []any{}
+	for _, filter := range []struct{ key, column string }{{"rule_id", "rule_id"}, {"pair_id", "pair_id"}, {"run_id", "run_id"}} {
+		if value := r.URL.Query().Get(filter.key); value != "" {
+			where = append(where, filter.column+"=?")
+			args = append(args, value)
+		}
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	var total int
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM alert_occurrences`+clause, args...).Scan(&total); err != nil {
+		http.Error(w, "occurrences unavailable", 500)
+		return
+	}
+	args = append(args, limit, offset)
+	rows, err := s.db.Query(`SELECT id,rule_id,pair_id,asset,condition,minute_utc,score,basis_bps,run_id FROM alert_occurrences`+clause+` ORDER BY minute_utc DESC,id DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		http.Error(w, "occurrences unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	items := []AlertOccurrence{}
+	for rows.Next() {
+		var item AlertOccurrence
+		if err = rows.Scan(&item.ID, &item.RuleID, &item.PairID, &item.Asset, &item.Condition, &item.Minute, &item.Score, &item.BasisBps, &item.RunID); err != nil {
+			http.Error(w, "occurrences unavailable", 500)
+			return
+		}
+		items = append(items, item)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "occurrences unavailable", 500)
+		return
+	}
+	alertJSON(w, 200, map[string]any{"items": items, "total": total, "limit": limit, "offset": offset})
+}
+func (s *alertStore) exportOccurrences(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(`SELECT id,rule_id,pair_id,asset,condition,minute_utc,score,basis_bps,run_id FROM alert_occurrences ORDER BY minute_utc DESC,id DESC`)
+	if err != nil {
+		http.Error(w, "occurrences unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=alert-occurrences.csv")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writer := csv.NewWriter(w)
+	_ = writer.Write([]string{"id", "rule_id", "pair_id", "asset", "condition", "minute_utc", "score", "basis_bps", "run_id"})
+	for rows.Next() {
+		var id int64
+		var rule, pair, asset, condition, minute, run string
+		var score, basis float64
+		if err = rows.Scan(&id, &rule, &pair, &asset, &condition, &minute, &score, &basis, &run); err != nil {
+			return
+		}
+		_ = writer.Write([]string{fmt.Sprint(id), csvValue(rule), csvValue(pair), csvValue(asset), csvValue(condition), minute, fmt.Sprint(score), fmt.Sprint(basis), csvValue(run)})
+	}
+	writer.Flush()
 }
 
 func (s *alertStore) listWatchlists(w http.ResponseWriter, r *http.Request) {
