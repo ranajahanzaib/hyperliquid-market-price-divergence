@@ -1,4 +1,4 @@
-.PHONY: setup estimate ingest-starter ingest-candles api web dev test build validate benchmark
+.PHONY: setup estimate ingest ingest-starter ingest-candles api web dev test build validate benchmark
 
 setup:
 	cd apps/web && pnpm install
@@ -7,6 +7,9 @@ setup:
 
 estimate:
 	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo run -p basis-observatory -- estimate
+
+ingest:
+	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo run --release -p basis-observatory -- ingest $(ARGS)
 
 ingest-starter:
 	CARGO_HOME=$${CARGO_HOME:-/tmp/basis-cargo} cargo run --release -p basis-observatory -- ingest-starter

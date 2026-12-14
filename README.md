@@ -99,6 +99,8 @@ The seven candle partitions are approximately 33 MB compressed. The seven spot a
 make ingest-starter
 ```
 
+For a custom Standard date range, market filters and concurrent downloads, use `make ingest ARGS='--profile standard --start-date YYYY-MM-DD --end-date YYYY-MM-DD --market HYPE --venue hyperliquid --max-download-gb 5'`. Full archive ingestion is opt-in: first run `make ingest ARGS='--profile full --estimate-only --max-download-gb <limit>'`, then provide `--profile full --max-download-gb <limit> --yes` to start. Completed, checksum-verified partitions are reused after an interrupted run.
+
 The CLI downloads from immutable revision `6b40203b4363771c26d4b1ecfda7dca92263e3d4`, validates source schemas, checks file sizes and SHA-256 hashes, and writes local outputs to `data/processed/basis.json` and `data/processed/fills.json`. Fill analytics count only `crossed=true`, exclude exceptional liquidation/ADL/vault directions, express size in base-token units and notional in USDC, and calculate same-minute VWAP basis only with at least three ordinary fills on each side. Raw data and generated outputs are excluded from Git.
 
 ## Run locally
