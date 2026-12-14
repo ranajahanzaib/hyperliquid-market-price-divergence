@@ -109,7 +109,13 @@ func jsonHandler(w http.ResponseWriter, r *http.Request, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func main() {
+	alertDB, err := openAlertStore(env("ALERT_DB_PATH", "../../data/alerts.sqlite"))
+	if err != nil {
+		log.Fatalf("open alert storage: %v", err)
+	}
+	defer alertDB.db.Close()
 	mux := chi.NewRouter()
+	alertDB.routes(mux)
 	mux.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { jsonHandler(w, r, map[string]string{"status": "ok"}) })
 	mux.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		d := load()
@@ -404,9 +410,20 @@ func headers(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		if origin := os.Getenv("CORS_ORIGIN"); origin != "" && r.Header.Get("Origin") == origin {
+			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		timeout := 10 * time.Second
+		if strings.HasSuffix(r.URL.Path, "/replay") {
+			timeout = 2 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
