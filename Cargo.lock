@@ -232,6 +232,7 @@ name = "basis-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "instrument-registry",
  "price-alignment",
  "serde",

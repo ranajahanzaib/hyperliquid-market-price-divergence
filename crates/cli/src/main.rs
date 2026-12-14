@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use basis_engine::{Output, build_observations};
+use basis_engine::{AnalyticsConfig, Output, build_analytics, build_observations};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use data_quality::{build_candle_quality_report, build_fill_quality_report, write_json_atomic};
@@ -180,6 +180,8 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
     }
 
     let (observations, actual_pairs) = build_observations(&paired, &pairs)?;
+    let analytics_config = AnalyticsConfig::default();
+    let analytics = build_analytics(&observations, analytics_config)?;
     let (fill_output, fill_manifest, fill_quality) = if candles_only {
         (
             None,
@@ -197,15 +199,17 @@ fn ingest_starter(candles_only: bool) -> Result<()> {
     };
 
     let output = Output {
-        schema_version: 1,
-        algorithm_version: "basis-candles-v1".into(),
+        schema_version: 2,
+        algorithm_version: "basis-candles-rolling-analytics-v2".into(),
         revision: REVISION.into(),
         source: format!("https://huggingface.co/datasets/{REPOSITORY}"),
         retrieved_at: Utc::now().to_rfc3339(),
         start_date: dates.first().unwrap().clone(),
         end_date: dates.last().unwrap().clone(),
         alignment: "same completed 1-minute UTC candle interval; each close is available at minute end; missing intervals are not filled".into(),
+        analytics_config,
         observations,
+        analytics,
         pairs: actual_pairs,
     };
 
