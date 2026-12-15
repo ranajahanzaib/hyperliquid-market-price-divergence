@@ -109,3 +109,7 @@ data/*.sqlite*
 
 # Local package manager cache
 .pnpm-store/
+
+# Playwright artifacts
+apps/web/test-results/
+apps/web/playwright-report/

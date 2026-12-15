@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -101,5 +103,53 @@ func TestBasisStatisticsWithEncodedPairID(t *testing.T) {
 		if _, ok := basisStatistics(id, rows); !ok {
 			t.Fatalf("expected stats for %q (%q)", encoded, id)
 		}
+	}
+}
+
+func TestEventRecoveryAndStrictlyPriorHistory(t *testing.T) {
+	rows := []Observation{
+		{Minute: "2025-11-18T00:00:00Z", PairID: "p", Asset: "A", BasisBps: 80},
+		{Minute: "2025-11-18T00:01:00Z", PairID: "p", Asset: "A", BasisBps: 100},
+		{Minute: "2025-11-18T00:02:00Z", PairID: "p", Asset: "A", BasisBps: 0},
+		{Minute: "2025-11-18T00:03:00Z", PairID: "p", Asset: "A", BasisBps: -80},
+	}
+	events := detectEvents(rows[:3], 50, 2*time.Minute)
+	if len(events) != 1 || events[0].RightCensored {
+		t.Fatalf("recovered event result: %+v", events)
+	}
+	if events[0].RecoveryTimeMinutes == nil || *events[0].RecoveryTimeMinutes != 1 {
+		t.Fatalf("recovery time=%v, want 1 minute", events[0].RecoveryTimeMinutes)
+	}
+	prior := strictlyPriorRows(rows[2], rows)
+	if len(prior) != 2 || prior[1].Minute != rows[1].Minute {
+		t.Fatalf("same or future observations leaked into history: %+v", prior)
+	}
+}
+
+func TestSecurityHeadersAndCORSPreflight(t *testing.T) {
+	t.Setenv("CORS_ORIGIN", "https://research.example")
+	next := headers(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/alerts", nil)
+	request.Header.Set("Origin", "https://research.example")
+	response := httptest.NewRecorder()
+	next.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("preflight status=%d, want 204", response.Code)
+	}
+	if response.Header().Get("Access-Control-Allow-Origin") != "https://research.example" {
+		t.Fatalf("allowed origin missing: %v", response.Header())
+	}
+	for key, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"} {
+		if response.Header().Get(key) != want {
+			t.Errorf("%s=%q, want %q", key, response.Header().Get(key), want)
+		}
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.Header.Set("Origin", "https://untrusted.example")
+	response = httptest.NewRecorder()
+	next.ServeHTTP(response, request)
+	if response.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("untrusted origin was allowed: %v", response.Header())
 	}
 }

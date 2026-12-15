@@ -492,6 +492,25 @@ mod tests {
     use super::*;
     use price_alignment::Candle;
 
+    fn observation(minute: &str, basis_bps: f64) -> Observation {
+        let spot = 100.0;
+        let perp = spot * (1.0 + basis_bps / 10_000.0);
+        Observation {
+            minute: minute.into(),
+            pair_id: "p1".into(),
+            asset: "HYPE".into(),
+            venue: "hyperliquid".into(),
+            spot_coin: "@107".into(),
+            perp_coin: "HYPE".into(),
+            spot,
+            perp,
+            basis: perp - spot,
+            basis_bps,
+            spot_volume: 1.0,
+            perp_volume: 1.0,
+        }
+    }
+
     #[test]
     fn basis_sign_and_units() {
         let pairs = vec![Pair {
@@ -549,5 +568,103 @@ mod tests {
         assert!((obs[0].basis_bps - 100.0).abs() < 1e-10);
         assert_eq!(obs[1].basis, -1.0);
         assert!((obs[1].basis_bps + 100.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn rejects_zero_prices_and_does_not_fill_missing_legs() {
+        let pairs = vec![Pair {
+            id: "p1".into(),
+            asset: "HYPE".into(),
+            spot: "@107".into(),
+            perp: "HYPE".into(),
+            venue: "hyperliquid".into(),
+            quote: "USDC".into(),
+            status: "accepted".into(),
+        }];
+        let mut aligned = AlignedCandles::new();
+        aligned.insert(
+            ("p1".into(), "2025-11-18T00:01:00Z".into()),
+            (
+                Some(Candle {
+                    close: 0.0,
+                    volume: 1.0,
+                }),
+                Some(Candle {
+                    close: 1.0,
+                    volume: 1.0,
+                }),
+            ),
+        );
+        aligned.insert(
+            ("p1".into(), "2025-11-18T00:02:00Z".into()),
+            (
+                Some(Candle {
+                    close: 100.0,
+                    volume: 1.0,
+                }),
+                None,
+            ),
+        );
+        let (rows, observed_pairs) = build_observations(&aligned, &pairs).unwrap();
+        assert!(rows.is_empty());
+        assert!(observed_pairs.is_empty());
+    }
+
+    #[test]
+    fn detects_phase_expansion_reversal_and_recovery() {
+        let rows = vec![
+            observation("2025-11-18T00:00:00Z", 0.0),
+            observation("2025-11-18T00:01:00Z", 100.0),
+            observation("2025-11-18T00:02:00Z", 150.0),
+            observation("2025-11-18T00:03:00Z", -100.0),
+            observation("2025-11-18T00:04:00Z", 0.0),
+        ];
+        let analytics = build_analytics(&rows, AnalyticsConfig::default()).unwrap();
+        assert_eq!(
+            analytics[2].phase.transition.as_deref(),
+            Some("premium_expansion")
+        );
+        assert_eq!(
+            analytics[3].phase.transition.as_deref(),
+            Some("positive_to_negative")
+        );
+        assert_eq!(
+            analytics[4].phase.transition.as_deref(),
+            Some("discount_to_near_parity")
+        );
+        assert_eq!(analytics[4].phase.time_to_normalization_minutes, Some(1.0));
+        assert_eq!(analytics[2].phase.longest_continuous_premium_minutes, 2.0);
+    }
+
+    #[test]
+    fn future_observations_do_not_change_prior_rolling_statistics() {
+        let prefix = vec![
+            observation("2025-11-18T00:00:00Z", 10.0),
+            observation("2025-11-18T00:01:00Z", 20.0),
+            observation("2025-11-18T00:02:00Z", 30.0),
+            observation("2025-11-18T00:03:00Z", 40.0),
+        ];
+        let mut with_future = prefix.clone();
+        with_future.push(observation("2025-11-18T00:04:00Z", 9_000.0));
+        let config = AnalyticsConfig {
+            minimum_coverage_fraction: 0.1,
+            ..AnalyticsConfig::default()
+        };
+        let before = build_analytics(&prefix, config).unwrap();
+        let after = build_analytics(&with_future, config).unwrap();
+        let before_last = before
+            .iter()
+            .find(|row| row.minute == "2025-11-18T00:03:00Z")
+            .unwrap();
+        let after_same_row = after
+            .iter()
+            .find(|row| row.minute == before_last.minute)
+            .unwrap();
+        assert_eq!(before_last.rolling[0].observations, 3);
+        assert_eq!(before_last.rolling[0].mean_basis_bps, Some(20.0));
+        assert_eq!(
+            after_same_row.rolling[0].mean_basis_bps,
+            before_last.rolling[0].mean_basis_bps
+        );
     }
 }
