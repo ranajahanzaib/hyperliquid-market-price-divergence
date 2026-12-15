@@ -179,11 +179,12 @@ The Reservoir dataset has its own CC BY 4.0 license and attribution requirements
 
 ```sh
 make test
+make test-e2e
 make build
 make validate
 ```
 
-These commands cover Rust basis semantics and timestamp handling, Go compilation and unit tests, frontend type checking, production builds, and configuration validation. Run `make benchmark` separately for the opt-in measured ingestion/query workloads described below.
+`make test` runs the Rust analytical fixtures, Go API and alert tests, frontend unit tests, and TypeScript checks. `make test-e2e` builds the web app, installs Chromium, and runs Playwright against the API and production web server using a small, attributed sample of the real processed starter data. Production builds and configuration validation are available through `make build` and `make validate`. Run `make benchmark` separately for the opt-in measured ingestion/query workloads described below.
 
 ## Benchmarks
 

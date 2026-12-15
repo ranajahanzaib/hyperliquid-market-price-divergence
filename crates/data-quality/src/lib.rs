@@ -6,7 +6,11 @@ use std::{
 };
 use volume_engine::ReconciliationSummary;
 
-pub fn write_json_atomic<T: Serialize>(path: impl AsRef<Path>, value: &T, pretty: bool) -> Result<()> {
+pub fn write_json_atomic<T: Serialize>(
+    path: impl AsRef<Path>,
+    value: &T,
+    pretty: bool,
+) -> Result<()> {
     let path = path.as_ref();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

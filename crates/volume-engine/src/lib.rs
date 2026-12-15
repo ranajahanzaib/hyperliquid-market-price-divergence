@@ -187,6 +187,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_crossed_execution_contributes_one_fill_to_volume() {
+        let mut side = FillSide::default();
+        // A source fill is already one matched execution; participant roles are not extra trades.
+        record_fill(&mut side, 100.0, 2.5);
+        assert_eq!(side.count, 1);
+        assert_eq!(side.quantity, 2.5);
+        assert_eq!(side.notional, 250.0);
+    }
+
+    #[test]
     fn vwap_basis_requires_three_executions_per_side() {
         let pairs = vec![Pair {
             id: "p1".into(),

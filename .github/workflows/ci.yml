@@ -30,3 +30,9 @@ jobs:
       - name: Frontend typecheck and production build
         working-directory: apps/web
         run: pnpm typecheck && pnpm build
+      - name: Frontend unit tests
+        working-directory: apps/web
+        run: pnpm test
+      - name: Browser tests
+        working-directory: apps/web
+        run: pnpm exec playwright install --with-deps chromium && pnpm test:e2e

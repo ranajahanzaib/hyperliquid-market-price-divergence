@@ -71,10 +71,64 @@ mod tests {
                     quote: "USDC".into(),
                     status: "accepted".into(),
                 },
+                Pair {
+                    id: "unresolved-multiplier".into(),
+                    asset: "ASSETX".into(),
+                    spot: "ASSETX/USDC".into(),
+                    perp: "1000ASSETX".into(),
+                    venue: "hyperliquid".into(),
+                    quote: "USDC".into(),
+                    status: "unresolved".into(),
+                },
+                Pair {
+                    id: "different-quote".into(),
+                    asset: "TOKEN".into(),
+                    spot: "TOKEN/USD".into(),
+                    perp: "TOKEN".into(),
+                    venue: "hyperliquid".into(),
+                    quote: "USD".into(),
+                    status: "accepted".into(),
+                },
+                Pair {
+                    id: "ambiguous-mapping".into(),
+                    asset: "UNKNOWN".into(),
+                    spot: "@999".into(),
+                    perp: "UNKNOWN".into(),
+                    venue: "hyperliquid".into(),
+                    quote: "USDC".into(),
+                    status: "unresolved".into(),
+                },
             ],
         };
         let eligible = eligible_starter_pairs(registry).unwrap();
         assert_eq!(eligible.len(), 1);
         assert_eq!(eligible[0].id, "hype-@107-hyperliquid");
+    }
+
+    #[test]
+    fn refuses_to_infer_contract_multipliers_or_convert_quote_assets() {
+        let registry = Registry {
+            pairs: vec![
+                Pair {
+                    id: "scaled-contract".into(),
+                    asset: "ASSETX".into(),
+                    spot: "ASSETX/USDC".into(),
+                    perp: "1000ASSETX".into(),
+                    venue: "hyperliquid".into(),
+                    quote: "USDC".into(),
+                    status: "unresolved".into(),
+                },
+                Pair {
+                    id: "non-usdc-quote".into(),
+                    asset: "TOKEN".into(),
+                    spot: "TOKEN/USD".into(),
+                    perp: "TOKEN".into(),
+                    venue: "hyperliquid".into(),
+                    quote: "USD".into(),
+                    status: "accepted".into(),
+                },
+            ],
+        };
+        assert!(eligible_starter_pairs(registry).is_err());
     }
 }

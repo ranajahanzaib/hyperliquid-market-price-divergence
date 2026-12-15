@@ -265,6 +265,23 @@ fn classify_pair_status(spot: AlignmentStatus, perpetual: AlignmentStatus) -> Al
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
+
+    fn at(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn context(observations: &[PriceObservation]) -> LegContext<'_> {
+        LegContext {
+            observations,
+            listing: ListingStatus::Listed,
+            partition: PartitionStatus::Available,
+            activity: ActivityStatus::Active,
+            quality: QualityStatus::Resolved,
+        }
+    }
 
     #[test]
     fn keeps_first_leg_and_flags_duplicate() {
@@ -299,5 +316,59 @@ mod tests {
                 .close,
             100.0
         );
+    }
+
+    #[test]
+    fn backward_alignment_ignores_future_prices_and_reports_leg_skew() {
+        let spot = [
+            PriceObservation {
+                observed_at: at("2025-11-18T00:00:00Z"),
+                price: 99.0,
+            },
+            PriceObservation {
+                observed_at: at("2025-11-18T00:01:00Z"),
+                price: 100.0,
+            },
+            PriceObservation {
+                observed_at: at("2025-11-18T00:03:00Z"),
+                price: 999.0,
+            },
+        ];
+        let perpetual = [PriceObservation {
+            observed_at: at("2025-11-18T00:01:30Z"),
+            price: 101.0,
+        }];
+
+        let aligned = align_backward_asof(
+            at("2025-11-18T00:02:00Z"),
+            context(&spot),
+            context(&perpetual),
+            Duration::minutes(2),
+        )
+        .unwrap();
+
+        assert_eq!(aligned.status, AlignmentStatus::Observed);
+        assert_eq!(aligned.spot.price, Some(100.0));
+        assert_eq!(aligned.perpetual.price, Some(101.0));
+        assert_eq!(aligned.inter_leg_timestamp_difference_seconds, Some(30.0));
+    }
+
+    #[test]
+    fn stale_price_is_not_carried_forward() {
+        let observations = [PriceObservation {
+            observed_at: at("2025-11-18T00:00:00Z"),
+            price: 100.0,
+        }];
+        let aligned = align_backward_asof(
+            at("2025-11-18T00:02:00Z"),
+            context(&observations),
+            context(&observations),
+            Duration::minutes(1),
+        )
+        .unwrap();
+
+        assert_eq!(aligned.status, AlignmentStatus::Stale);
+        assert_eq!(aligned.spot.price, None);
+        assert_eq!(aligned.spot.age_seconds, Some(120.0));
     }
 }
