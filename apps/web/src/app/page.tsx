@@ -25,7 +25,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MonitoringSystemPage } from "./monitoring-system";
-import { basisValue, csvCell, summarizeRows, type BasisStats } from "../lib/research-utils";
+import { MarketExplorerWorkspace, StatisticalLabWorkspace, VolumeWorkspace } from "./research-workspaces";
+import { basisValue, csvCell } from "../lib/research-utils";
 
 type Obs = {
   minute: string;
@@ -74,10 +75,20 @@ type VolumeRow = {
   spot_base_quantity: number;
   spot_quote_notional_usdc: number;
   spot_vwap: number | null;
+  spot_largest_execution?: number;
+  spot_mean_execution_size?: number | null;
+  spot_p50_execution_size?: number | null;
+  spot_p90_execution_size?: number | null;
+  spot_p99_execution_size?: number | null;
   perp_execution_count: number;
   perp_base_quantity: number;
   perp_quote_notional_usdc: number;
   perp_vwap: number | null;
+  perp_largest_execution?: number;
+  perp_mean_execution_size?: number | null;
+  perp_p50_execution_size?: number | null;
+  perp_p90_execution_size?: number | null;
+  perp_p99_execution_size?: number | null;
   volume_ratio_perp_to_spot: number | null;
   vwap_basis_bps: number | null;
 };
@@ -296,16 +307,17 @@ export default function Home() {
     [pairs, venueFilter, quoteFilter],
   );
   const visiblePairIds = useMemo(() => new Set(filteredPairs.map((pair) => pair.id)), [filteredPairs]);
-  const filteredRows = useMemo(() => {
+  const researchRows = useMemo(() => {
     if (!dateRangeValid || !Number.isFinite(asOfMillis) && effectiveAsOf) return [];
     const from = effectiveStart ? Date.parse(`${effectiveStart}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
     const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
     const cutoff = effectiveAsOf ? asOfMillis : Number.POSITIVE_INFINITY;
     return rows.filter((row) => {
       const minute = Date.parse(row.minute);
-      return visiblePairIds.has(row.pair_id) && (!selected || row.pair_id === selected) && minute >= from && minute <= through && minute <= cutoff;
+      return visiblePairIds.has(row.pair_id) && minute >= from && minute <= through && minute <= cutoff;
     });
-  }, [rows, visiblePairIds, selected, effectiveStart, effectiveEnd, effectiveAsOf, asOfMillis, dateRangeValid]);
+  }, [rows, visiblePairIds, effectiveStart, effectiveEnd, effectiveAsOf, asOfMillis, dateRangeValid]);
+  const filteredRows = useMemo(() => researchRows.filter((row) => !selected || row.pair_id === selected), [researchRows, selected]);
   useEffect(() => {
     if (selected && pairs.length && !filteredPairs.some((pair) => pair.id === selected)) setSelected("");
   }, [selected, pairs, filteredPairs]);
@@ -344,7 +356,7 @@ export default function Home() {
     };
   }, [page, active]);
   useEffect(() => {
-    if (page !== "Divergence Events") return;
+    if (page !== "Divergence Events" && page !== "Statistical Lab") return;
     let current = true;
     setEvents(null);
     fetch(
@@ -482,47 +494,6 @@ export default function Home() {
     const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
     return dateRangeValid && at >= from && at <= through && at <= asOfMillis;
   });
-  const volumeOption = {
-    useUTC: true,
-    backgroundColor: "transparent",
-    grid: { left: 58, right: 20, top: 24, bottom: 42 },
-    tooltip: {
-      trigger: "axis",
-      backgroundColor: "#111823",
-      borderColor: "#243143",
-      textStyle: { color: "#e6edf5" },
-      valueFormatter: (v: number) => fmt(v, 2),
-    },
-    legend: { textStyle: { color: light ? "#526276" : "#a0adbe" }, top: 0 },
-    xAxis: {
-      type: "time",
-      axisLabel: { color: light ? "#526276" : "#8391a5" },
-      axisLine: { lineStyle: { color: light ? "#c8d2de" : "#243143" } },
-      splitLine: { show: false },
-    },
-    yAxis: {
-      type: "value",
-      name: "Base quantity",
-      nameTextStyle: { color: light ? "#526276" : "#8391a5" },
-      axisLabel: { color: light ? "#526276" : "#8391a5" },
-      splitLine: { lineStyle: { color: light ? "#dce3eb" : "#1e2938" } },
-    },
-    dataZoom: [{ type: "inside" }, { type: "slider", height: 16, bottom: 0 }],
-    series: [
-      {
-        name: "Spot crossed fills",
-        type: "bar",
-        itemStyle: { color: "#60a5fa" },
-        data: visibleFillRows.map((o) => [o.minute, o.spot_base_quantity]),
-      },
-      {
-        name: "Perpetual crossed fills",
-        type: "bar",
-        itemStyle: { color: "#f5b942" },
-        data: visibleFillRows.map((o) => [o.minute, o.perp_base_quantity]),
-      },
-    ],
-  };
   const visiblePairs = filteredPairs.filter((p) =>
     `${p.asset} ${p.spot} ${p.perp}`
       .toLowerCase()
@@ -533,81 +504,6 @@ export default function Home() {
     activeRows.length > 1
       ? formatBasis(activeRows.at(-1)!) - formatBasis(activeRows.at(-2)!)
       : 0;
-  const statValues = activeRows.map((o) => o.basis_bps).filter(Number.isFinite),
-    distributionMin = statValues.length ? Math.min(...statValues) : 0,
-    distributionMax = statValues.length ? Math.max(...statValues) : 0,
-    distributionWidth =
-      distributionMax > distributionMin
-        ? (distributionMax - distributionMin) / 32
-        : 1;
-  const distributionBins = Array.from({ length: 32 }, (_, i) => ({
-    center: distributionMin + distributionWidth * (i + 0.5),
-    count: 0,
-  }));
-  for (const value of statValues) {
-    const i = Math.min(
-      31,
-      Math.max(0, Math.floor((value - distributionMin) / distributionWidth)),
-    );
-    distributionBins[i].count++;
-  }
-  const distributionOption = {
-    backgroundColor: "transparent",
-    grid: { left: 58, right: 20, top: 20, bottom: 42 },
-    tooltip: {
-      trigger: "axis",
-      backgroundColor: "#111823",
-      borderColor: "#243143",
-      textStyle: { color: "#e6edf5" },
-      formatter: (params: { dataIndex: number }[]) => {
-        const b = distributionBins[params[0].dataIndex];
-        return `${fmt(b.center)} bps<br/>${b.count.toLocaleString()} observations`;
-      },
-    },
-    xAxis: {
-      type: "category",
-      data: distributionBins.map((b) => fmt(b.center, 0)),
-      name: "Basis (bps)",
-      nameLocation: "middle",
-      nameGap: 27,
-      axisLabel: { color: light ? "#526276" : "#8391a5", interval: 3 },
-      axisLine: { lineStyle: { color: light ? "#c8d2de" : "#243143" } },
-      splitLine: { show: false },
-    },
-    yAxis: {
-      type: "value",
-      name: "Observations",
-      axisLabel: { color: light ? "#526276" : "#8391a5" },
-      splitLine: { lineStyle: { color: light ? "#dce3eb" : "#1e2938" } },
-    },
-    series: [
-      {
-        type: "bar",
-        name: "Observed basis",
-        barMaxWidth: 24,
-        data: distributionBins.map((b) => ({
-          value: b.count,
-          itemStyle: { color: b.center >= 0 ? "#2dd4bf" : "#fb7185" },
-        })),
-        markLine: {
-          silent: true,
-          symbol: "none",
-          lineStyle: { color: "#a0adbe", type: "dashed" },
-          data: [
-            {
-              xAxis: distributionBins.reduce(
-                (best, b, i) =>
-                  Math.abs(b.center) < Math.abs(distributionBins[best].center)
-                    ? i
-                    : best,
-                0,
-              ),
-            },
-          ],
-        },
-      },
-    ],
-  };
   const visibleEvents = (events?.items ?? []).filter((event) => {
     const start = Date.parse(event.start);
     const end = Date.parse(event.end);
@@ -620,8 +516,14 @@ export default function Home() {
       && end >= from
       && Date.parse(event.end) <= asOfMillis;
   });
+  const researchEvents = (events?.items ?? []).filter((event) => {
+    const start = Date.parse(event.start);
+    const end = Date.parse(event.end);
+    const from = effectiveStart ? Date.parse(`${effectiveStart}T00:00:00Z`) : Number.NEGATIVE_INFINITY;
+    const through = effectiveEnd ? Date.parse(`${effectiveEnd}T23:59:59.999Z`) : Number.POSITIVE_INFINITY;
+    return visiblePairIds.has(event.pair_id) && dateRangeValid && start <= through && end >= from && end <= asOfMillis;
+  });
   const selectedEvent = visibleEvents.find((e) => e.id === selectedEventId);
-  const localStatistics = summarizeRows(activeRows, active);
   const eventStart = selectedEvent ? Date.parse(selectedEvent.start) : 0,
     eventEnd = selectedEvent ? Date.parse(selectedEvent.end) : 0;
   const eventContext = selectedEvent
@@ -1304,152 +1206,7 @@ export default function Home() {
               )}
             </>
           ) : page === "Statistical Lab" ? (
-            <>
-              {overview === null ? (
-                <div className="emptyState">
-                  <div className="emptyIcon">
-                    <BarChart3 size={23} />
-                  </div>
-                  <h2>Loading descriptive statistics</h2>
-                  <p>
-                    Summarizing observed synchronized candle basis for the
-                    selected pair.
-                  </p>
-                </div>
-              ) : localStatistics ? (
-                <>
-                  <div className="filterbar">
-                    <div className="pairSelect">
-                      <span className="pairToken">
-                        {activeRows.at(-1)?.asset?.slice(0, 1) ?? "—"}
-                      </span>
-                      <select
-                        value={active}
-                        onChange={(e) => setSelected(e.target.value)}
-                        aria-label="Select pair for statistical analysis"
-                      >
-                        <option value="">Select mapped pair</option>
-                        {filteredPairs.filter((pair) => rows.some((row) => row.pair_id === pair.id)).map((pair) => (
-                          <option key={pair.id} value={pair.id}>{pair.asset} · {pair.spot} / {pair.perp}</option>
-                        ))}
-                      </select>
-                      <ChevronDown size={15} />
-                    </div>
-                    <span className="coverageHint">
-                      <Database size={14} /> Observed synchronized candle closes
-                      · bps
-                    </span>
-                  </div>
-                  <div className="kpiGrid">
-                    <Kpi
-                      label="Observed intervals"
-                      value={localStatistics.observations.toLocaleString()}
-                      detail="Pair-specific valid basis observations"
-                      icon={<Database size={16} />}
-                    />
-                    <Kpi
-                      label="Mean / median"
-                      value={`${fmt(localStatistics.mean_basis_bps)} / ${fmt(localStatistics.median_basis_bps)}`}
-                      suffix="bps"
-                      detail="Signed population moments"
-                      icon={<Activity size={16} />}
-                    />
-                    <Kpi
-                      label="Mean absolute basis"
-                      value={fmt(localStatistics.mean_absolute_basis_bps)}
-                      suffix="bps"
-                      detail="Average divergence magnitude"
-                      icon={<Gauge size={16} />}
-                    />
-                    <Kpi
-                      label="Population volatility"
-                      value={fmt(localStatistics.stddev_basis_bps)}
-                      suffix="bps"
-                      detail="Standard deviation over observed rows"
-                      icon={<BarChart3 size={16} />}
-                    />
-                  </div>
-                  <section className="panel pricePanel">
-                    <PanelHead
-                      title="Empirical basis distribution"
-                      subtitle="Observed values grouped into 32 equal-width bins; bars are colored by premium or discount sign"
-                      tag="HISTOGRAM"
-                    />
-                    <ReactECharts
-                      option={distributionOption}
-                      style={{ height: 360 }}
-                      notMerge
-                      lazyUpdate
-                    />
-                    <div className="chartFoot">
-                      <span>
-                        Zero is the premium/discount boundary · missing
-                        intervals are not imputed
-                      </span>
-                      <span className="footRight">Filtered observed synchronized candle closes</span>
-                    </div>
-                  </section>
-                  <section className="panel directoryPanel">
-                    <PanelHead
-                      title="Distribution diagnostics"
-                      subtitle="Quantiles use the nearest-rank empirical definition"
-                    />
-                    <div className="tableScroll" tabIndex={0}>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>MIN</th>
-                            <th>P10</th>
-                            <th>P25</th>
-                            <th>P50</th>
-                            <th>P75</th>
-                            <th>P90</th>
-                            <th>P99</th>
-                            <th>MAX</th>
-                            <th>PREMIUM SHARE</th>
-                            <th>DISCOUNT SHARE</th>
-                            <th>ZERO CROSSINGS</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td>{fmt(localStatistics.min_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p10_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p25_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p50_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p75_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p90_basis_bps)}</td>
-                            <td>{fmt(localStatistics.p99_basis_bps)}</td>
-                            <td>{fmt(localStatistics.max_basis_bps)}</td>
-                            <td>
-                              {fmt(localStatistics.premium_percent)}%
-                            </td>
-                            <td>
-                              {fmt(localStatistics.discount_percent)}%
-                            </td>
-                            <td>
-                              {localStatistics.zero_crossings.toLocaleString()}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                  <div className="chartFoot">
-                    Descriptive historical statistics do not establish
-                    stationarity, mean reversion, or a trading signal.
-                  </div>
-                </>
-              ) : (
-                <Unavailable
-                  reason={
-                    "No descriptive statistics are available for this pair."
-                  }
-                  title="Statistics unavailable"
-                  showCommand={false}
-                />
-              )}
-            </>
+            <StatisticalLabWorkspace rows={researchRows} pairs={filteredPairs} events={researchEvents} eventsAvailable={events?.available ?? null} eventReason={events?.reason} light={light} selected={selected} />
           ) : page === "Divergence Events" ? (
             <>
               {events === null ? (
@@ -1661,166 +1418,17 @@ export default function Home() {
               )}
             </>
           ) : page === "Volume Intelligence" ? (
-            <>
-              <div className="filterbar">
-                <div className="pairSelect">
-                  <span className="pairToken">
-                    {latest?.asset?.slice(0, 1) ?? "—"}
-                  </span>
-                  <select
-                    value={active}
-                    onChange={(e) => setSelected(e.target.value)}
-                    aria-label="Select instrument pair for volume analysis"
-                  >
-                    <option value="">Select matched pair</option>
-                    {filteredPairs.filter((pair) => rows.some((row) => row.pair_id === pair.id)).map((pair) => (
-                      <option key={pair.id} value={pair.id}>{pair.asset} · {pair.spot} / {pair.perp}</option>
-                    ))}
-                  </select>
-                  <ChevronDown size={15} />
-                </div>
-                <div className="filterDivider" />
-                <span className="coverageHint">
-                  <Activity size={14} /> Crossed executions · completed UTC
-                  minutes
-                </span>
-              </div>
-              {volume === null ? (
-                <div className="emptyState">
-                  <div className="emptyIcon">
-                    <Database size={23} />
-                  </div>
-                  <h2>Loading crossed-fill aggregates</h2>
-                  <p>
-                    Reading this instrument’s fill series from the local API.
-                  </p>
-                </div>
-              ) : volume.available ? (
-                <>
-                  <div className="kpiGrid">
-                    <Kpi
-                      label="Matched fill minutes"
-                      value={visibleFillRows.length.toLocaleString()}
-                      detail={`Filtered minutes from the latest ${fillRows.length.toLocaleString()} returned · API limit 5,000`}
-                      icon={<Database size={16} />}
-                    />
-                    <Kpi
-                      label="Spot executions"
-                      value={visibleFillRows
-                        .reduce((a, r) => a + r.spot_execution_count, 0)
-                        .toLocaleString()}
-                      detail="crossed=true; exceptional directions excluded"
-                      icon={<Activity size={16} />}
-                    />
-                    <Kpi
-                      label="Perpetual executions"
-                      value={visibleFillRows
-                        .reduce((a, r) => a + r.perp_execution_count, 0)
-                        .toLocaleString()}
-                      detail="crossed=true; exceptional directions excluded"
-                      icon={<Activity size={16} />}
-                    />
-                    <Kpi
-                      label="Combined quote notional"
-                      value={fmt(
-                        visibleFillRows.reduce(
-                          (a, r) =>
-                            a +
-                            r.spot_quote_notional_usdc +
-                            r.perp_quote_notional_usdc,
-                          0,
-                        ),
-                        0,
-                      )}
-                      suffix="USDC"
-                      detail="price × base size; not USD equivalent"
-                      icon={<Gauge size={16} />}
-                    />
-                  </div>
-                  <section className="panel pricePanel">
-                    <PanelHead
-                      title="Executed base quantity"
-                      subtitle="Crossed fills per completed UTC minute · underlying token units"
-                      tag="VOLUME"
-                    />
-                    <ReactECharts
-                      option={volumeOption}
-                      style={{ height: 340 }}
-                      notMerge
-                      lazyUpdate
-                    />
-                    <div className="chartFoot">
-                      <span>
-                        Units: base token · Quote: USDC · Counted trades:
-                        crossed=true
-                      </span>
-                      <span className="footRight">
-                        VWAP needs ≥3 fills per side
-                      </span>
-                    </div>
-                  </section>
-                  <section className="panel directoryPanel">
-                    <PanelHead
-                      title="Minute-level execution details"
-                      subtitle="VWAP basis needs at least three executions on each side"
-                    />
-                    <div className="tableScroll" tabIndex={0}>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>UTC MINUTE</th>
-                            <th>SPOT QTY</th>
-                            <th>SPOT USDC</th>
-                            <th>SPOT FILLS</th>
-                            <th>PERP QTY</th>
-                            <th>PERP USDC</th>
-                            <th>PERP FILLS</th>
-                            <th>VWAP BASIS</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visibleFillRows
-                            .slice(-100)
-                            .reverse()
-                            .map((r, i) => (
-                              <tr key={`${r.minute}-${i}`}>
-                                <td>{r.minute}</td>
-                                <td>{fmt(r.spot_base_quantity, 4)}</td>
-                                <td>{fmt(r.spot_quote_notional_usdc, 2)}</td>
-                                <td>{r.spot_execution_count}</td>
-                                <td>{fmt(r.perp_base_quantity, 4)}</td>
-                                <td>{fmt(r.perp_quote_notional_usdc, 2)}</td>
-                                <td>{r.perp_execution_count}</td>
-                                <td>
-                                  {r.vwap_basis_bps == null
-                                    ? "—"
-                                    : `${fmt(r.vwap_basis_bps)} bps`}
-                                </td>
-                              </tr>
-                            ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                </>
-              ) : (
-                <div className="emptyState">
-                  <div className="emptyIcon">
-                    <Database size={23} />
-                  </div>
-                  <h2>Fill data unavailable</h2>
-                  <p>
-                    {volume.reason ??
-                      "No matched crossed-fill aggregates are available for this instrument."}
-                  </p>
-                  <div className="emptyCommand">
-                    <code>make ingest-starter</code>
-                    <span>Seven spot and native-perpetual fill partitions</span>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : page === "Market Explorer" || page === "Instrument Registry" ? (
+            <VolumeWorkspace rows={visibleFillRows} light={light} available={volume?.available ?? null} reason={volume?.reason} total={volume?.total ?? null} returnedCount={fillRows.length} />
+          ) : page === "Market Explorer" ? (
+            <MarketExplorerWorkspace
+              pairs={filteredPairs}
+              rows={filteredRows}
+              query={query}
+              onQueryChange={setQuery}
+              light={light}
+              onOpenPair={(id) => { setSelected(id); setPage("Basis Terminal"); }}
+            />
+          ) : page === "Instrument Registry" ? (
             <div className="panel directoryPanel">
               <PanelHead
                 title={
